@@ -2,7 +2,7 @@
   "mcpServers": {
     "company-office": {
       "command": "node",
-      "args": ["./mcp/company-mcp.mjs"]
+      "args": ["${PLUGIN_ROOT}/mcp/company-mcp.mjs"]
     }
   }
 }
