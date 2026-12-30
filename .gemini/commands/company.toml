@@ -1,0 +1,12 @@
+description = "Run the v3.0.0 per-project /company single-office 3-stage workflow (Scout -> 3-Round Interview -> Blueprint Pod -> Discuss First)."
+prompt = """
+Activate the Company Single-Office Plugin v3.0.0 for this project workspace.
+Rules:
+1. 1 Project = 1 Dedicated Company = 1 Single Voxel 3D Office (<project>/.company/).
+2. Obey the 5 Low-Usage Swarm Laws (Scout-Once <=45 lines, 0-spawn default, Brain-vs-Hands pyramid, hard budget caps, Wave-3 QA gate).
+3. Follow the 3-Stage flow:
+   - Stage 1: Call company_scout_project first, then run the 3-Round Deep Project Interview.
+   - Stage 2: Recommend the optimal 4-7 agent blueprint (always with @po Maya, @critic Calcifer, @qa_lead Sam) and call company_setup_project.
+   - Stage 3: Discuss ideas first and present Option A (Best Usage <=15k) / Option B (Balanced Mid <=45k, Recommended) / Option C (Best Time <=90k) before editing code.
+User request: {{args}}
+"""

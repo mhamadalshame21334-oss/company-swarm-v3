@@ -1,299 +1,308 @@
+// Per-project single-company runtime state store (v3.0.0).
+// Stores state inside <projectRoot>/.company/:
+//   - project-brief.json (shareable project context & team config)
+//   - office-state.json  (runtime desks, tasks, chats, usage ledger, decision log)
+//   - .gitignore         (ignores transient runtime files)
+
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
-  BUILDING_LOCAL_DESKS,
-  BUILDING_SLOTS,
-  COMPANY_TEMPLATES,
-  CORE_ROLES,
-  HIRE_ROLE_PRESETS,
-  allocateDeskCoords,
-  buildingZoneTargets,
-  estimateCostUsd,
+  buildTradeOffOptions,
+  normalizeProjectType,
+  recommendBlueprint,
+} from '../public/js/staffing-advisor.js';
+import {
+  BUDGET_TIERS,
+  DEPARTMENTS,
+  MAX_DESKS,
+  PERSONALITIES,
+  ROLES,
+  getBudgetTierSpec,
+  getDepartmentSpec,
+  getRoleSpec,
   normalizeRoleId,
 } from './roles.mjs';
 
-export function resolveDataDir(customDir) {
-  return customDir || process.env.PLUGIN_DATA || path.join(os.homedir(), '.gemini', 'company-office');
-}
+const DEFAULT_GITIGNORE = `# Transient runtime files (do not commit)
+office-state.json
+server.json
+events.jsonl
+*.log
+`;
 
-function nowIso() {
-  return new Date().toISOString();
-}
+const TOKEN_RATES_PER_1K = {
+  'Tier 1 (Brain)': 0.006,
+  'Tier 2 (Hands)': 0.002,
+  'Tier 3 / Gate': 0.0005,
+};
 
-function slugify(str = '') {
-  return String(str).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || `co-${Date.now().toString(36)}`;
-}
-
-function defaultScreensForRole(rolePreset, title = '') {
-  switch (rolePreset) {
-    case 'pm':
-      return { screenType: 'prd', screenTitle: 'docs/campus-roadmap.md', screenLines: ['# 4-Department Campus PRD', '● Software Dev HQ (Shared PM & PO)', '● UI/UX Design Studio — Tokens & Flows', '● Game Dev Studio — Loop & 3D Levels', '● Video Dev Studio — Trailer & Audio'] };
-    case 'po':
-      return { screenType: 'prd', screenTitle: 'backlog/sprint-03.md', screenLines: ['Sprint 03 — v2.0 Multi-Dept Campus', '[DONE] S1  6-plot cobblestone village', '[PROG] S2  Smart Grill-Me Staffer', '[PROG] S3  Quick-Fire & Team Manager', '[ QA ] S4  Remote Cloud MCP (/mcp,/sse)', '[BACK] S5  Release .zip bundles (v2.0)'] };
-    case 'architect':
-      return { screenType: 'code', screenTitle: 'server/mcp-tools.mjs', screenLines: ['export const MCP_TOOLS = [', '  // 10 core + 2 smart staffing tools', '  "company_recommend_staffing",', '  "company_apply_staffing",', ']; // Shared by stdio, HTTP & SSE'] };
-    case 'designer':
-    case 'agency-creative':
-      return { screenType: 'design', screenTitle: 'ui-ux/ghibli-tokens.json', screenLines: ['PALETTE: Studio Ghibli 16-Bit', 'SWATCH #F6F0DF  Parchment Surface', 'SWATCH #44352B  Espresso Ink', 'SWATCH #875A3D  Terracotta Roof', 'SWATCH #596946  Forest Moss'] };
-    case 'frontend-dev':
-      return { screenType: 'diff', screenTitle: 'public/js/app.js', screenLines: ['+ renderInlineFireButton(rosterRow);', '+ openTeamManagerModal();', '+ openSmartStafferWizard();', '+ openDownloadPlatformModal();'] };
-    case 'backend-dev':
-      return { screenType: 'code', screenTitle: 'server/office-server.mjs', screenLines: ['POST /mcp           // Streamable HTTP', 'GET  /sse           // Legacy SSE MCP', 'POST /api/staffing/recommend', 'POST /api/staffing/apply', 'POST /api/agents/bulk-fire'] };
-    case 'worker':
-      return { screenType: 'terminal', screenTitle: 'bash — ghibli-pipeline', screenLines: ['$ blender -b -P blender_build_characters.py', '[blender] Exported 11 smooth Ghibli GLBs', '[blender] 7 NLA clips baked per rig', '$ python3 verify_glb_assets.py', 'ALL 11 GLB rigs PASSED!'] };
-    case 'qa-verifier':
-      return { screenType: 'qa', screenTitle: 'qa/v2-campus-checks.log', screenLines: ['QA LAB — v2.0 Verification', '[PASS] 11/11 Ghibli GLB rigs valid', '[PASS] 4 default depts / 15 agents', '[PASS] Inline Fire & bulk dismissal', '[RUN ] Remote /mcp Bearer auth check'] };
-    case 'game-designer':
-      return { screenType: 'design', screenTitle: 'game/core-loop-gdd.md', screenLines: ['# Cozy Village Platformer GDD', 'Loop: Explore -> Collect -> Upgrade', 'Controls: WASD + Jump + Glide', 'Pacing: 3-min discovery arcs', 'Balance: Zero punishing soft-locks'] };
-    case 'gameplay-dev':
-      return { screenType: 'code', screenTitle: 'game/player_controller.gd', screenLines: ['extends CharacterBody3D', 'const SPEED := 6.5', 'const JUMP_VEL := 9.2', 'func _physics_process(delta):', '  move_and_slide()'] };
-    case 'game-artist':
-      return { screenType: 'design', screenTitle: 'game/shaders/ghibli_toon.gdshader', screenLines: ['shader_type spatial;', 'uniform vec4 ink_color = #44352B;', 'void light() {', '  float ndl = smoothstep(0.4,0.45,NdotL);', '} // 3-band sunlit cel shading'] };
-    case 'video-director':
-      return { screenType: 'prd', screenTitle: 'video/trailer-storyboard.md', screenLines: ['# Launch Trailer — 0:45 Cut', '00:00  Sunlit aerial campus flyover', '00:12  Smart Staffer picks 4 depts', '00:24  16-Bit pixel toggle & chat', '00:38  Title card + GitHub Release'] };
-    case 'vfx-editor':
-      return { screenType: 'diff', screenTitle: 'video/timeline/edit_v04.edl', screenLines: ['[00:00-00:12] SHOT_01  Campus crane', '+ LUT: Ghibli_Warm_Afternoon.cube', '+ TRANS: Soft iris dissolve (12f)', '[00:12-00:24] SHOT_02  HUD callouts', '+ SFX: Chime_Bell_Warm.wav (-6dB)'] };
-    case 'sound-producer':
-      return { screenType: 'terminal', screenTitle: 'audio/mix-master.log', screenLines: ['STEM 1: Acoustic Guitar   -14.2 LUFS', 'STEM 2: Kalimba Melodies  -16.8 LUFS', 'STEM 3: Foley & Wind      -24.0 LUFS', 'STEM 4: Voiceover Guide   -14.0 LUFS', 'MASTER: 48kHz / 24-bit WAV [READY]'] };
-    default:
-      return { screenType: 'code', screenTitle: `notes/${slugify(title || 'specialist')}.md`, screenLines: [`# ${title || 'Specialist'} Active Brief`, 'Collaborating across the Ghibli campus.', 'Ready for 1-on-1 desk messages or', 'direct AI swarm tasks!'] };
+function safeReadJson(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
   }
 }
 
-function makeUsage(inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, toolCalls = 0, activeSeconds = 0, idleZeroTokenSeconds = 0, modelName = 'Gemini 4 Hydrogen') {
-  const u = { inputTokens, outputTokens, cacheReadTokens, totalTokens: inputTokens + outputTokens + cacheReadTokens, estimatedCostUsd: 0, toolCalls, activeSeconds, idleZeroTokenSeconds };
-  u.estimatedCostUsd = estimateCostUsd(modelName, u);
-  return u;
-}
-
-function buildInitialPlan() {
-  return {
-    columns: ['backlog', 'in_progress', 'qa', 'done'],
-    stories: [
-      { id: 'S1', title: '6-plot Ghibli campus with 4 active default departments', status: 'done', owner: 'frontend-dev', companyId: 'main-hq', acceptance: ['Software HQ, UI/UX, Game Dev & Video Dev live', '2 open plots reserved for + Bldg'] },
-      { id: 'S2', title: 'Smart Grill-Me Staffer & interactive staffing plan', status: 'in_progress', owner: 'pm', companyId: 'main-hq', acceptance: ['Adaptive interview wizard', 'Editable checkboxes apply live'] },
-      { id: 'S3', title: 'Inline Quick-Fire & Manage Team bulk controls', status: 'in_progress', owner: 'frontend-dev', companyId: 'main-hq', acceptance: ['Fire button on every roster row', 'Move building & close department'] },
-      { id: 'S4', title: 'UI/UX design tokens, palettes & motion prototypes', status: 'in_progress', owner: 'designer', companyId: 'ui-ux-studio', acceptance: ['Parchment tokens locked', 'Shared across all studios'] },
-      { id: 'S5', title: 'Playable core game loop & 3D stylized level blockout', status: 'in_progress', owner: 'game-designer', companyId: 'game-dev-studio', acceptance: ['GDD loop approved', 'Level lighting pass queued'] },
-      { id: 'S6', title: 'Launch trailer script, VFX edit & audio mix stems', status: 'qa', owner: 'video-director', companyId: 'video-dev-studio', acceptance: ['Storyboard timed', 'Master audio -14 LUFS'] },
-      { id: 'S7', title: 'Remote /mcp + /sse auth & multi-platform .zip release', status: 'backlog', owner: 'qa-verifier', companyId: 'main-hq', acceptance: ['12/12 MCP tools verified', 'Both .zip packs pass integrity test'] },
-    ],
-  };
+function globPrefixOverlap(a = [], b = []) {
+  const clean = (g) => String(g || '').replace(/^\.\//, '').replace(/\/\*+$/, '').replace(/\*+$/, '').trim();
+  const overlaps = [];
+  for (const ga of a) {
+    const ca = clean(ga);
+    if (!ca) continue;
+    for (const gb of b) {
+      const cb = clean(gb);
+      if (!cb) continue;
+      if (ca === cb || ca.startsWith(cb) || cb.startsWith(ca)) {
+        overlaps.push(`${ga} ↔ ${gb}`);
+      }
+    }
+  }
+  return overlaps;
 }
 
 export class CompanyStateStore extends EventEmitter {
-  constructor(dataDir) {
+  constructor(optionsOrDir = {}) {
     super();
-    this.dataDir = resolveDataDir(dataDir);
-    this.stateFile = path.join(this.dataDir, 'state.json');
+    const opts = typeof optionsOrDir === 'string'
+      ? { dataDir: optionsOrDir, projectRoot: path.dirname(optionsOrDir) }
+      : (optionsOrDir || {});
+
+    this.projectRoot = path.resolve(opts.projectRoot || process.env.COMPANY_PROJECT_ROOT || process.cwd());
+    this.dataDir = path.resolve(opts.dataDir || path.join(this.projectRoot, '.company'));
+    this.briefFile = path.join(this.dataDir, 'project-brief.json');
+    this.stateFile = path.join(this.dataDir, 'office-state.json');
+    this.gitignoreFile = path.join(this.dataDir, '.gitignore');
     this.saveTimer = null;
-    this.state = this.createDefaultState();
-    this.loadFromDisk();
+
+    this.ensureDataDir();
+    this.state = this.loadState();
   }
 
-  createDefaultState() {
-    const companies = {
-      'main-hq': {
-        id: 'main-hq',
-        name: 'Software Development HQ',
-        purpose: COMPANY_TEMPLATES.product_hq.defaultPurpose,
-        template: 'product_hq',
-        archStyle: COMPANY_TEMPLATES.product_hq.archStyle,
-        plotIndex: 0,
-        isDefault: true,
-        palette: { ...COMPANY_TEMPLATES.product_hq.palette },
-        createdAt: nowIso(),
-      },
-      'ui-ux-studio': {
-        id: 'ui-ux-studio',
-        name: 'UI/UX Design Studio',
-        purpose: COMPANY_TEMPLATES.ui_ux_agency.defaultPurpose,
-        template: 'ui_ux_agency',
-        archStyle: COMPANY_TEMPLATES.ui_ux_agency.archStyle,
-        plotIndex: 1,
-        isDefault: false,
-        palette: { ...COMPANY_TEMPLATES.ui_ux_agency.palette },
-        createdAt: nowIso(),
-      },
-      'game-dev-studio': {
-        id: 'game-dev-studio',
-        name: 'Game Development Studio',
-        purpose: COMPANY_TEMPLATES.game_dev_studio.defaultPurpose,
-        template: 'game_dev_studio',
-        archStyle: COMPANY_TEMPLATES.game_dev_studio.archStyle,
-        plotIndex: 2,
-        isDefault: false,
-        palette: { ...COMPANY_TEMPLATES.game_dev_studio.palette },
-        createdAt: nowIso(),
-      },
-      'video-dev-studio': {
-        id: 'video-dev-studio',
-        name: 'Video Development Studio',
-        purpose: COMPANY_TEMPLATES.video_dev_studio.defaultPurpose,
-        template: 'video_dev_studio',
-        archStyle: COMPANY_TEMPLATES.video_dev_studio.archStyle,
-        plotIndex: 3,
-        isDefault: false,
-        palette: { ...COMPANY_TEMPLATES.video_dev_studio.palette },
-        createdAt: nowIso(),
-      },
-    };
+  ensureDataDir() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    if (!fs.existsSync(this.gitignoreFile)) {
+      try {
+        fs.writeFileSync(this.gitignoreFile, DEFAULT_GITIGNORE, 'utf8');
+      } catch {
+        // Ignore read-only filesystem edge case
+      }
+    }
+  }
 
-    const agents = {};
-    const directChats = {};
-    const pendingDirectives = {};
-
-    CORE_ROLES.forEach((spec, idx) => {
-      const screen = defaultScreensForRole(spec.rolePreset, spec.title);
-      const status = spec.id === 'pm' || spec.id === 'po' ? 'war_room' : 'working';
-      const targetZone = status === 'war_room' ? 'war_room' : 'desk';
-      const usage = makeUsage(3200 + idx * 840, 1100 + idx * 340, 6200 + idx * 1200, 4 + idx * 2, 180 + idx * 40, spec.id === 'po' ? 90 : 18, spec.defaultModel);
-      agents[spec.id] = {
-        id: spec.id,
-        name: spec.name,
-        title: spec.title,
-        department: spec.department,
-        rolePreset: spec.rolePreset,
-        companyId: spec.companyId,
-        accent: spec.accent,
-        model: spec.model,
-        portrait: spec.portrait,
-        desk: spec.desk,
-        chair: spec.chair,
-        standoff: spec.standoff,
-        deskSlot: idx,
-        isOverflow: false,
-        status,
-        targetZone,
-        zoneSlot: idx % 6,
-        handoffTarget: null,
-        currentActivity: spec.defaultActivity,
-        spokenStatus: `Right now I'm ${spec.defaultActivity.charAt(0).toLowerCase()}${spec.defaultActivity.slice(1)}.`,
-        activeFile: screen.screenTitle,
-        screenType: screen.screenType,
-        screenTitle: screen.screenTitle,
-        screenLines: screen.screenLines,
-        llmModel: spec.defaultModel,
-        voiceTone: spec.voiceTone,
-        brief: spec.defaultActivity,
-        stepsCount: 4 + idx * 2,
-        usage,
-        hiredAt: nowIso(),
-        unreadCount: 0,
-        lastUpdatedAt: nowIso(),
-        recentEvents: [{ ts: nowIso(), kind: 'status', text: `${spec.name} settled in at Software Development HQ` }],
-      };
-      directChats[spec.id] = [{
-        id: randomUUID(),
-        sender: 'agent',
-        text: `Welcome to **Software Development HQ**! I'm **${spec.name}** (${spec.title}). Ask about my progress, usage, or send me a direct task for our swarm.`,
-        deliveryStatus: 'instant',
-        ts: nowIso(),
-      }];
-      pendingDirectives[spec.id] = [];
-    });
-
-    const deptSeeds = [
-      { companyId: 'ui-ux-studio', plotIndex: 1, templateKey: 'ui_ux_agency', label: 'UI/UX Design Studio' },
-      { companyId: 'game-dev-studio', plotIndex: 2, templateKey: 'game_dev_studio', label: 'Game Development Studio' },
-      { companyId: 'video-dev-studio', plotIndex: 3, templateKey: 'video_dev_studio', label: 'Video Development Studio' },
-    ];
-
-    for (const seed of deptSeeds) {
-      const plot = BUILDING_SLOTS[seed.plotIndex];
-      COMPANY_TEMPLATES[seed.templateKey].starterTeam.forEach((m, idx) => {
-        const id = m.id || slugify(m.name);
-        const preset = HIRE_ROLE_PRESETS[m.rolePreset] || HIRE_ROLE_PRESETS.specialist;
-        const coords = allocateDeskCoords(plot, idx);
-        const screen = defaultScreensForRole(m.rolePreset, m.title);
-        const isIdle = seed.companyId === 'ui-ux-studio' && idx === 2;
-        const usage = makeUsage(2200 + idx * 650, 840 + idx * 260, 3800 + idx * 800, 3 + idx, 120 + idx * 30, isIdle ? 110 : 15, m.llmModel);
-        agents[id] = {
-          id,
-          name: m.name,
-          title: m.title,
-          department: m.department,
-          rolePreset: m.rolePreset,
-          companyId: seed.companyId,
-          accent: preset.accent,
-          model: preset.model,
-          portrait: preset.portrait,
-          desk: coords.desk,
-          chair: coords.chair,
-          standoff: coords.standoff,
-          deskSlot: coords.deskSlot,
-          isOverflow: false,
-          status: isIdle ? 'waiting' : 'working',
-          targetZone: isIdle ? 'lounge' : 'desk',
-          zoneSlot: idx % 6,
-          handoffTarget: null,
-          currentActivity: m.activity,
-          spokenStatus: `At ${seed.label}, I'm ${m.activity.charAt(0).toLowerCase()}${m.activity.slice(1)}.`,
-          activeFile: screen.screenTitle,
-          screenType: screen.screenType,
-          screenTitle: screen.screenTitle,
-          screenLines: screen.screenLines,
-          llmModel: m.llmModel,
-          voiceTone: 'creative, focused, collaborative',
-          brief: m.activity,
-          stepsCount: 3 + idx,
-          usage,
-          hiredAt: nowIso(),
-          unreadCount: 0,
-          lastUpdatedAt: nowIso(),
-          recentEvents: [{ ts: nowIso(), kind: 'status', text: `${m.name} joined ${seed.label}` }],
-        };
-        directChats[id] = [{
-          id: randomUUID(),
-          sender: 'agent',
-          text: `Hello from **${seed.label}**! I'm **${m.name}** (${m.title}). Ask about my work, token spend, or send me a direct task!`,
-          deliveryStatus: 'instant',
-          ts: nowIso(),
-        }];
-        pendingDirectives[id] = [];
-      });
+  buildAgentRecord(roleOrId, overrides = {}) {
+    const spec = getRoleSpec(typeof roleOrId === 'string' ? roleOrId : roleOrId?.id) || null;
+    const id = overrides.id || spec?.id || `custom_${randomUUID().slice(0, 6)}`;
+    const department = getDepartmentSpec(overrides.department || spec?.department)?.id || 'software';
+    const personality = PERSONALITIES[overrides.personality]
+      ? overrides.personality
+      : (spec?.defaultPersonality || 'Pragmatic Builder');
+    const modelTier = overrides.modelTier || spec?.modelTier || 'Tier 2 (Hands)';
+    const usedDesks = new Set(Object.values(this.state?.agents || {}).map((a) => a.deskIndex));
+    let deskIndex = Number.isInteger(overrides.deskIndex) ? overrides.deskIndex : (spec?.deskIndex ?? 0);
+    if (usedDesks.has(deskIndex)) {
+      for (let i = 0; i < MAX_DESKS; i += 1) {
+        if (!usedDesks.has(i)) {
+          deskIndex = i;
+          break;
+        }
+      }
     }
 
     return {
-      version: 3,
-      mode: 'demo',
-      lighting: 'day',
-      serverHealth: 'ok',
-      project: {
-        name: 'Ghibli 4-Dept Campus',
-        workspacePath: process.cwd(),
-        mission: 'Coordinate Software Dev HQ (shared PM & PO), UI/UX Design Studio, Game Dev Studio, and Video Dev Studio with Smart Staffing & Remote MCP.',
-        phase: 'Wave 2: 4 Departments Active',
-        updatedAt: nowIso(),
+      id,
+      name: overrides.name || spec?.name || id,
+      title: overrides.title || spec?.title || 'Specialist',
+      department,
+      deskIndex,
+      personality,
+      modelTier,
+      llmModel: overrides.llmModel || spec?.llmModel || 'Carbon / Sonnet / flash',
+      status: overrides.status || 'idle',
+      zone: overrides.zone || 'desk',
+      bubble: overrides.bubble || spec?.defaultBubble || '💬',
+      activity: overrides.activity || spec?.defaultActivity || 'Ready for instructions',
+      activeFile: overrides.activeFile || '',
+      brief: overrides.brief || spec?.specialty || '',
+      palette: overrides.palette || spec?.palette || { hair: '#27272a', skin: '#f1c7a5', shirt: '#3b82f6', accent: '#dbeafe', pants: '#1e293b' },
+      portrait: overrides.portrait || spec?.portrait || './assets/portraits/worker.png',
+      unreadCount: Number(overrides.unreadCount || 0),
+      sharedBriefVersion: Number(overrides.sharedBriefVersion || 1),
+      usage: {
+        inputTokens: Number(overrides.usage?.inputTokens || 0),
+        outputTokens: Number(overrides.usage?.outputTokens || 0),
+        totalTokens: Number(overrides.usage?.totalTokens || 0),
+        calls: Number(overrides.usage?.calls || 0),
+        estimatedUsd: Number(overrides.usage?.estimatedUsd || 0),
+        idleParkedCount: Number(overrides.usage?.idleParkedCount || 0),
       },
-      companies,
-      plan: buildInitialPlan(),
-      agents,
-      archivedUsage: [],
-      boardMessages: [
-        { id: randomUUID(), from: 'pm', to: 'designer', text: '@designer Sharing v2.0 brief across the plaza — tokens ready for Software, Game & Video?', ts: nowIso() },
-        { id: randomUUID(), from: 'game-designer', to: 'gameplay-dev', text: '@gameplay-dev Core loop GDD synced — ready to wire physics & controls!', ts: nowIso() },
-        { id: randomUUID(), from: 'video-director', to: 'vfx-editor', text: '@vfx-editor 45s trailer storyboard locked — ready for timeline cuts!', ts: nowIso() },
-      ],
-      directChats,
-      pendingDirectives,
-      maxWorkers: 20,
+      seatedAt: overrides.seatedAt || new Date().toISOString(),
     };
   }
 
-  loadFromDisk() {
-    try {
-      if (!fs.existsSync(this.stateFile)) return;
-      const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8'));
-      if (raw && raw.version === 3 && raw.companies && raw.agents && raw.plan) {
-        this.state = { ...this.createDefaultState(), ...raw };
-      }
-    } catch {
-      // Keep clean default state
+  createDefaultBrief(projectRoot = this.projectRoot) {
+    const bp = recommendBlueprint({ projectType: 'web_saas', budgetTier: 'balanced_mid' });
+    return {
+      schemaVersion: '3.0.0',
+      projectName: path.basename(projectRoot) || 'My Project',
+      projectType: 'web_saas',
+      vision: 'Build a focused, clean product with one dedicated single-office team and zero wasted tokens.',
+      audience: 'End users & stakeholders',
+      goal: 'Run 3-Round Interview, review Calcifer red-team risks, and ship verified increments.',
+      features: ['Core happy path', 'Clean responsive UX', 'Automated tests'],
+      designNotes: 'Minimal, accessible, fast-loading interface.',
+      techStack: ['Node.js', 'HTML/CSS/JS'],
+      nonGoals: ['No multi-building clutter', 'No native /swarm token bloat'],
+      edgeCases: ['Empty state', 'Offline/static fallback', 'Invalid inputs'],
+      budgetTier: 'balanced_mid',
+      approvalGates: ['Before starting Wave 2 edits', 'Before marking sprint done'],
+      contextPack: `# Project Context Pack — ${path.basename(projectRoot)}\nRoot: ${projectRoot}\nScout Policy: Run company_scout_project once to populate.`,
+      seatedAgentIds: bp.seatedAgentIds,
+      personalities: Object.fromEntries(bp.seatedAgentIds.map((id) => [id, ROLES[id]?.defaultPersonality || 'Pragmatic Builder'])),
+      version: 1,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  createDefaultState(existingBrief = null) {
+    const brief = existingBrief || this.createDefaultBrief();
+    const agents = {};
+    const seatedIds = Array.isArray(brief.seatedAgentIds) && brief.seatedAgentIds.length
+      ? brief.seatedAgentIds.slice(0, MAX_DESKS)
+      : ['po', 'architect', 'critic', 'ui_designer', 'fe_dev', 'be_dev', 'qa_lead'];
+
+    for (const rawId of seatedIds) {
+      const id = normalizeRoleId(rawId);
+      const spec = getRoleSpec(id);
+      if (!spec) continue;
+      const personality = brief.personalities?.[id] || spec.defaultPersonality;
+      agents[id] = {
+        id,
+        name: spec.name,
+        title: spec.title,
+        department: spec.department,
+        deskIndex: spec.deskIndex,
+        personality,
+        modelTier: spec.modelTier,
+        llmModel: spec.llmModel,
+        status: id === 'qa_lead' ? 'idle' : (['po', 'critic'].includes(id) ? 'war_room' : 'idle'),
+        zone: ['po', 'critic'].includes(id) ? 'war_room' : (id === 'qa_lead' ? 'lounge' : 'desk'),
+        bubble: id === 'qa_lead' ? '☕' : spec.defaultBubble,
+        activity: id === 'qa_lead' ? 'Standing by in Coffee Lounge (0 tokens)' : spec.defaultActivity,
+        activeFile: '',
+        brief: spec.specialty,
+        palette: spec.palette,
+        portrait: spec.portrait,
+        unreadCount: 0,
+        sharedBriefVersion: brief.version || 1,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, calls: 0, estimatedUsd: 0, idleParkedCount: id === 'qa_lead' ? 1 : 0 },
+        seatedAt: new Date().toISOString(),
+      };
     }
+
+    const chats = {};
+    for (const id of Object.keys(agents)) {
+      chats[id] = [
+        {
+          id: `msg_${randomUUID().slice(0, 8)}`,
+          sender: 'agent',
+          agentId: id,
+          text: `Ready on ${brief.projectName} (${brief.projectType}). ${agents[id].brief}`,
+          ts: new Date().toISOString(),
+        },
+      ];
+    }
+
+    const departmentChats = {};
+    for (const deptId of Object.keys(DEPARTMENTS)) {
+      departmentChats[deptId] = [];
+    }
+
+    return {
+      version: '3.0.0',
+      mode: 'demo',
+      projectRoot: this.projectRoot,
+      lighting: 'day',
+      projectBrief: brief,
+      departments: DEPARTMENTS,
+      agents,
+      tasks: [
+        {
+          id: 'S1',
+          title: 'Scout project & align 3-round brief',
+          owner: agents.po ? 'po' : Object.keys(agents)[0] || 'po',
+          department: 'leadership',
+          status: 'done',
+          fileGlobs: ['.company/project-brief.json'],
+          acceptance: ['projectContextPack <= 45 lines', 'Non-goals locked'],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: 'S2',
+          title: 'Architect <=40-line contract & Calcifer pre-mortem',
+          owner: agents.critic ? 'critic' : 'architect',
+          department: 'leadership',
+          status: 'in_progress',
+          fileGlobs: ['docs/architecture/**'],
+          acceptance: ['Disjoint fileGlobs verified', 'Top risks flagged'],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      chats,
+      departmentChats,
+      directives: [],
+      decisionLog: [
+        {
+          id: `dec_${randomUUID().slice(0, 8)}`,
+          source: 'system',
+          summary: `Initialized single-office plugin for ${brief.projectName} (${brief.budgetTier}).`,
+          ts: new Date().toISOString(),
+        },
+      ],
+      activeOptions: buildTradeOffOptions({
+        goal: brief.goal,
+        projectType: brief.projectType,
+        brief,
+      }),
+      qaGate: {
+        status: 'pending',
+        verifier: 'qa_lead',
+        command: null,
+        checklist: ['All automated tests pass', 'Zero console errors', 'Zero root-absolute URLs in public/'],
+        output: '',
+        passed: null,
+        ranAt: null,
+      },
+      archivedUsage: [],
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  loadState() {
+    const savedBrief = safeReadJson(this.briefFile);
+    const savedState = safeReadJson(this.stateFile);
+    if (savedState && savedState.version === '3.0.0' && savedState.agents && savedState.departments) {
+      if (savedBrief) savedState.projectBrief = { ...savedState.projectBrief, ...savedBrief };
+      savedState.projectRoot = this.projectRoot;
+      savedState.departments = DEPARTMENTS;
+      savedState.departmentChats = savedState.departmentChats || {};
+      for (const d of Object.keys(DEPARTMENTS)) {
+        if (!Array.isArray(savedState.departmentChats[d])) savedState.departmentChats[d] = [];
+      }
+      savedState.chats = savedState.chats || {};
+      savedState.tasks = Array.isArray(savedState.tasks) ? savedState.tasks : [];
+      savedState.directives = Array.isArray(savedState.directives) ? savedState.directives : [];
+      savedState.decisionLog = Array.isArray(savedState.decisionLog) ? savedState.decisionLog : [];
+      savedState.archivedUsage = Array.isArray(savedState.archivedUsage) ? savedState.archivedUsage : [];
+      return savedState;
+    }
+    const fresh = this.createDefaultState(savedBrief || null);
+    this.saveNow(fresh);
+    return fresh;
   }
 
   scheduleSave() {
@@ -301,727 +310,649 @@ export class CompanyStateStore extends EventEmitter {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.saveNow();
-    }, 180);
+    }, 120);
+    this.saveTimer.unref?.();
   }
 
-  saveNow() {
+  saveNow(targetState = this.state) {
     try {
-      fs.mkdirSync(this.dataDir, { recursive: true });
-      const tmp = `${this.stateFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-      fs.renameSync(tmp, this.stateFile);
+      this.ensureDataDir();
+      targetState.updatedAt = new Date().toISOString();
+      fs.writeFileSync(this.briefFile, `${JSON.stringify(targetState.projectBrief, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(this.stateFile, `${JSON.stringify(targetState, null, 2)}\n`, 'utf8');
     } catch {
-      try {
-        fs.mkdirSync(this.dataDir, { recursive: true });
-        fs.writeFileSync(this.stateFile, JSON.stringify(this.state, null, 2), 'utf8');
-      } catch {
-        // Non-fatal in read-only sandboxes
-      }
+      // Avoid crashing server if folder disappears during teardown
     }
   }
 
-  getUsageReport() {
-    const byCompany = {};
-    for (const co of Object.values(this.state.companies)) {
-      byCompany[co.id] = {
-        companyId: co.id,
-        companyName: co.name,
-        purpose: co.purpose,
-        accent: co.palette?.accent || '#d98a2b',
-        activeAgents: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        totalTokens: 0,
-        estimatedCostUsd: 0,
-        toolCalls: 0,
-        activeSeconds: 0,
-        idleZeroTokenSeconds: 0,
-      };
-    }
-
-    const activeRows = [];
-    for (const ag of Object.values(this.state.agents)) {
-      const u = ag.usage || makeUsage(0, 0, 0, 0, 0, 0, ag.llmModel);
-      const row = {
-        id: ag.id,
-        name: ag.name,
-        title: ag.title,
-        companyId: ag.companyId,
-        companyName: this.state.companies[ag.companyId]?.name || ag.companyId,
-        llmModel: ag.llmModel,
-        status: ag.status,
-        portrait: ag.portrait,
-        archived: false,
-        ...u,
-      };
-      activeRows.push(row);
-      const bucket = byCompany[ag.companyId];
-      if (bucket) {
-        bucket.activeAgents += 1;
-        bucket.inputTokens += u.inputTokens || 0;
-        bucket.outputTokens += u.outputTokens || 0;
-        bucket.cacheReadTokens += u.cacheReadTokens || 0;
-        bucket.totalTokens += u.totalTokens || 0;
-        bucket.estimatedCostUsd += u.estimatedCostUsd || 0;
-        bucket.toolCalls += u.toolCalls || 0;
-        bucket.activeSeconds += u.activeSeconds || 0;
-        bucket.idleZeroTokenSeconds += u.idleZeroTokenSeconds || 0;
-      }
-    }
-
-    for (const arch of this.state.archivedUsage || []) {
-      const bucket = byCompany[arch.companyId];
-      if (bucket) {
-        bucket.inputTokens += arch.inputTokens || 0;
-        bucket.outputTokens += arch.outputTokens || 0;
-        bucket.cacheReadTokens += arch.cacheReadTokens || 0;
-        bucket.totalTokens += arch.totalTokens || 0;
-        bucket.estimatedCostUsd += arch.estimatedCostUsd || 0;
-        bucket.toolCalls += arch.toolCalls || 0;
-        bucket.activeSeconds += arch.activeSeconds || 0;
-        bucket.idleZeroTokenSeconds += arch.idleZeroTokenSeconds || 0;
-      }
-    }
-
-    const companies = Object.values(byCompany).map((b) => ({
-      ...b,
-      estimatedCostUsd: Number(b.estimatedCostUsd.toFixed(4)),
-    }));
-    const totals = companies.reduce(
-      (acc, c) => ({
-        inputTokens: acc.inputTokens + c.inputTokens,
-        outputTokens: acc.outputTokens + c.outputTokens,
-        cacheReadTokens: acc.cacheReadTokens + c.cacheReadTokens,
-        totalTokens: acc.totalTokens + c.totalTokens,
-        estimatedCostUsd: acc.estimatedCostUsd + c.estimatedCostUsd,
-        toolCalls: acc.toolCalls + c.toolCalls,
-        activeSeconds: acc.activeSeconds + c.activeSeconds,
-        idleZeroTokenSeconds: acc.idleZeroTokenSeconds + c.idleZeroTokenSeconds,
-      }),
-      { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, estimatedCostUsd: 0, toolCalls: 0, activeSeconds: 0, idleZeroTokenSeconds: 0 },
-    );
-    totals.estimatedCostUsd = Number(totals.estimatedCostUsd.toFixed(4));
-
-    const allAgents = [
-      ...activeRows.sort((a, b) => b.totalTokens - a.totalTokens),
-      ...(this.state.archivedUsage || []).map((a) => ({ ...a, archived: true })),
-    ];
-
-    return { totals, companies, agents: allAgents };
-  }
-
-  getSnapshot() {
-    const agentList = Object.values(this.state.agents);
-    const usage = this.getUsageReport();
-    const companyZoneTargets = {};
-    for (const co of Object.values(this.state.companies)) {
-      const plot = BUILDING_SLOTS[co.plotIndex % BUILDING_SLOTS.length];
-      companyZoneTargets[co.id] = buildingZoneTargets(plot);
-    }
-    return {
-      ...this.state,
-      stats: {
-        totalAgents: agentList.length,
-        totalCompanies: Object.keys(this.state.companies).length,
-        workingCount: agentList.filter((a) => ['working', 'thinking', 'handoff'].includes(a.status)).length,
-        warRoomCount: agentList.filter((a) => a.status === 'war_room' || a.targetZone === 'war_room').length,
-        loungeCount: agentList.filter((a) => a.status === 'waiting' || a.targetZone === 'lounge').length,
-        storiesDone: this.state.plan.stories.filter((s) => s.status === 'done').length,
-        storiesTotal: this.state.plan.stories.length,
-        pendingDirectivesTotal: Object.values(this.state.pendingDirectives).reduce(
-          (sum, list) => sum + list.filter((d) => d.status === 'queued').length,
-          0,
-        ),
-        totalTokens: usage.totals.totalTokens,
-        estimatedCostUsd: usage.totals.estimatedCostUsd,
-      },
-      usageSummary: usage.totals,
-      buildingSlots: BUILDING_SLOTS,
-      companyTemplates: COMPANY_TEMPLATES,
-      rolePresets: HIRE_ROLE_PRESETS,
-      companyZoneTargets,
-      zoneTargets: companyZoneTargets['main-hq'] || buildingZoneTargets(BUILDING_SLOTS[0]),
-    };
-  }
-
-  recordUsage(rawAgentId, delta = {}) {
-    const id = normalizeRoleId(rawAgentId);
-    const ag = this.state.agents[id];
-    if (!ag) return null;
-    if (!ag.usage) ag.usage = makeUsage(0, 0, 0, 0, 0, 0, ag.llmModel);
-    ag.usage.inputTokens += Number(delta.inputTokens || 0);
-    ag.usage.outputTokens += Number(delta.outputTokens || 0);
-    ag.usage.cacheReadTokens += Number(delta.cacheReadTokens || 0);
-    ag.usage.totalTokens = ag.usage.inputTokens + ag.usage.outputTokens + ag.usage.cacheReadTokens;
-    ag.usage.toolCalls += Number(delta.toolCalls || 0);
-    ag.usage.activeSeconds += Number(delta.activeSeconds || 0);
-    ag.usage.idleZeroTokenSeconds += Number(delta.idleZeroTokenSeconds || 0);
-    ag.usage.estimatedCostUsd = estimateCostUsd(ag.llmModel, ag.usage);
-    this.emitEvent('usage:update', { agentId: id, usage: ag.usage, totals: this.getUsageReport().totals });
-    this.scheduleSave();
-    return ag.usage;
-  }
-
-  createCompany({ name, purpose, template = 'custom', accentColor = null, spawnStarterTeam = true, forcedId = null } = {}) {
-    const cleanName = String(name || '').trim();
-    if (!cleanName) throw new Error('Company name is required');
-    const tpl = COMPANY_TEMPLATES[template] || COMPANY_TEMPLATES.custom;
-    let id = forcedId ? slugify(forcedId) : slugify(cleanName);
-    if (this.state.companies[id]) id = `${id}-${Date.now().toString(36).slice(-3)}`;
-
-    // Pick first open campus plot index (0..5)
-    const used = new Set(Object.values(this.state.companies).map((c) => c.plotIndex));
-    const plotIndex = BUILDING_SLOTS.map((s) => s.index).find((i) => !used.has(i));
-    if (plotIndex === undefined) {
-      throw new Error('All 6 campus plots are occupied. Close a department building before adding another.');
-    }
-
-    const palette = { ...tpl.palette };
-    if (accentColor && /^#[0-9a-f]{6}$/i.test(accentColor)) {
-      palette.accent = accentColor;
-      palette.roof = accentColor;
-    }
-
-    const company = {
-      id,
-      name: cleanName.slice(0, 48),
-      purpose: String(purpose || tpl.defaultPurpose).slice(0, 140),
-      template: tpl.id,
-      archStyle: tpl.archStyle,
-      plotIndex,
-      isDefault: false,
-      palette,
-      createdAt: nowIso(),
-    };
-    this.state.companies[id] = company;
-    this.emitEvent('company:created', { company });
-
-    const spawned = [];
-    if (spawnStarterTeam && tpl.starterTeam?.length) {
-      for (const m of tpl.starterTeam) {
-        if (Object.keys(this.state.agents).length >= this.state.maxWorkers) break;
-        spawned.push(this.hireAgent({
-          forcedId: m.id || null,
-          name: m.name,
-          title: m.title,
-          rolePreset: m.rolePreset,
-          companyId: id,
-          llmModel: m.llmModel,
-          brief: m.activity,
-        }));
-      }
-    }
-
-    this.postBoardMessage({
-      from: spawned[0]?.id || 'pm',
-      text: `🏢 New building opened on Plot #${plotIndex + 1}: **${company.name}** — ${company.purpose}`,
-      triggerHandoff: false,
-    });
-    this.scheduleSave();
-    return { company, spawnedAgents: spawned };
-  }
-
-  deleteCompany(companyId) {
-    const co = this.state.companies[companyId];
-    if (!co) throw new Error(`Company not found: ${companyId}`);
-    if (co.isDefault) throw new Error('Cannot remove Software Development HQ');
-
-    // Archive and fire all agents stationed inside this building
-    const members = Object.values(this.state.agents).filter((a) => a.companyId === companyId);
-    for (const m of members) {
-      this.fireAgent(m.id, { reason: `Department ${co.name} closed` });
-    }
-    delete this.state.companies[companyId];
-    this.emitEvent('company:removed', { companyId });
-    this.scheduleSave();
-    return { removed: true, companyId, archivedAgents: members.length };
-  }
-
-  hireAgent({ name, title, rolePreset = 'specialist', companyId = 'main-hq', llmModel, brief, forcedId = null } = {}) {
-    if (Object.keys(this.state.agents).length >= this.state.maxWorkers) {
-      throw new Error(`Campus limit reached (${this.state.maxWorkers} active agents). Fire an agent to free a seat.`);
-    }
-    const co = this.state.companies[companyId] || this.state.companies['main-hq'];
-    const preset = HIRE_ROLE_PRESETS[rolePreset] || HIRE_ROLE_PRESETS.specialist;
-    const cleanName = String(name || preset.label.split(' ')[0]).trim().slice(0, 28);
-    let id = forcedId ? slugify(forcedId) : slugify(cleanName);
-    if (this.state.agents[id]) id = `${id}-${Math.random().toString(36).slice(2, 5)}`;
-
-    const plot = BUILDING_SLOTS[co.plotIndex % BUILDING_SLOTS.length];
-    const usedSlots = new Set(
-      Object.values(this.state.agents).filter((a) => a.companyId === co.id).map((a) => a.deskSlot),
-    );
-    let freeSlot = 0;
-    while (usedSlots.has(freeSlot) && freeSlot < BUILDING_LOCAL_DESKS.length) freeSlot++;
-    const coords = allocateDeskCoords(plot, freeSlot);
-    const chosenModel = llmModel || preset.defaultModel;
-    const cleanTitle = String(title || preset.label).slice(0, 44);
-    const cleanBrief = String(brief || `Active specialist inside ${co.name}`).slice(0, 180);
-    const screen = defaultScreensForRole(rolePreset, cleanTitle);
-
-    const agent = {
-      id,
-      name: cleanName,
-      title: cleanTitle,
-      department: preset.department,
-      rolePreset,
-      companyId: co.id,
-      accent: preset.accent,
-      model: preset.model,
-      portrait: preset.portrait,
-      desk: coords.desk,
-      chair: coords.chair,
-      standoff: coords.standoff,
-      deskSlot: coords.deskSlot,
-      isOverflow: true,
-      status: 'working',
-      targetZone: 'desk',
-      zoneSlot: freeSlot % 6,
-      handoffTarget: null,
-      currentActivity: cleanBrief,
-      spokenStatus: `Hi! I just deployed to **${co.name}** as ${cleanTitle}. My focus: ${cleanBrief}.`,
-      activeFile: screen.screenTitle,
-      screenType: screen.screenType,
-      screenTitle: screen.screenTitle,
-      screenLines: screen.screenLines,
-      llmModel: chosenModel,
-      voiceTone: 'enthusiastic, capable, collaborative',
-      brief: cleanBrief,
-      stepsCount: 1,
-      usage: makeUsage(120, 45, 0, 1, 5, 0, chosenModel),
-      hiredAt: nowIso(),
-      unreadCount: 0,
-      lastUpdatedAt: nowIso(),
-      recentEvents: [{ ts: nowIso(), kind: 'status', text: `${cleanName} deployed to ${co.name} (${cleanTitle})` }],
-    };
-
-    this.state.agents[id] = agent;
-    this.state.directChats[id] = [{
-      id: randomUUID(),
-      sender: 'agent',
-      text: `Hi! I'm **${cleanName}** (${cleanTitle}), newly deployed to **${co.name}**. Ask what I'm doing or assign me a task anytime!`,
-      deliveryStatus: 'instant',
-      ts: nowIso(),
-    }];
-    this.state.pendingDirectives[id] = [];
-
-    this.emitEvent('agent:spawn', { agent });
-    this.postBoardMessage({ from: id, text: `✨ Deployed @${id} (${cleanTitle}) into ${co.name}.`, triggerHandoff: false });
-    this.scheduleSave();
-    return agent;
-  }
-
-  moveAgent(rawId, targetCompanyId) {
-    const id = this.state.agents[rawId] ? rawId : normalizeRoleId(rawId);
-    const ag = this.state.agents[id];
-    if (!ag) throw new Error(`Agent not found: ${rawId}`);
-    const co = this.state.companies[targetCompanyId];
-    if (!co) throw new Error(`Target department not found: ${targetCompanyId}`);
-    if (ag.companyId === co.id) return ag;
-
-    const plot = BUILDING_SLOTS[co.plotIndex % BUILDING_SLOTS.length];
-    const usedSlots = new Set(
-      Object.values(this.state.agents).filter((a) => a.companyId === co.id && a.id !== id).map((a) => a.deskSlot),
-    );
-    let freeSlot = 0;
-    while (usedSlots.has(freeSlot) && freeSlot < BUILDING_LOCAL_DESKS.length) freeSlot++;
-    const coords = allocateDeskCoords(plot, freeSlot);
-
-    const prevCoName = this.state.companies[ag.companyId]?.name || ag.companyId;
-    ag.companyId = co.id;
-    ag.desk = coords.desk;
-    ag.chair = coords.chair;
-    ag.standoff = coords.standoff;
-    ag.deskSlot = coords.deskSlot;
-    ag.targetZone = 'desk';
-    ag.zoneSlot = freeSlot % 6;
-    ag.lastUpdatedAt = nowIso();
-    ag.recentEvents.unshift({ ts: ag.lastUpdatedAt, kind: 'move', text: `Moved from ${prevCoName} to ${co.name}` });
-    if (ag.recentEvents.length > 24) ag.recentEvents.length = 24;
-
-    this.emitEvent('agent:update', { agent: ag, serverHealth: this.state.serverHealth });
-    this.postBoardMessage({ from: id, text: `🚶 Transferred from ${prevCoName} to **${co.name}**.`, triggerHandoff: false });
-    this.scheduleSave();
-    return ag;
-  }
-
-  fireAgent(rawId, { reason = 'Dismissed by user' } = {}) {
-    const id = this.state.agents[rawId] ? rawId : normalizeRoleId(rawId);
-    const ag = this.state.agents[id];
-    if (!ag) throw new Error(`Agent not found: ${rawId}`);
-    const u = ag.usage || makeUsage(0, 0, 0, 0, 0, 0, ag.llmModel);
-    const archivedRecord = {
-      id: ag.id,
-      name: ag.name,
-      title: ag.title,
-      companyId: ag.companyId,
-      companyName: this.state.companies[ag.companyId]?.name || ag.companyId,
-      llmModel: ag.llmModel,
-      status: 'fired',
-      portrait: ag.portrait,
-      firedAt: nowIso(),
-      reason,
-      ...u,
-    };
-    if (!Array.isArray(this.state.archivedUsage)) this.state.archivedUsage = [];
-    this.state.archivedUsage.unshift(archivedRecord);
-    if (this.state.archivedUsage.length > 50) this.state.archivedUsage.length = 50;
-
-    delete this.state.agents[id];
-    delete this.state.pendingDirectives[id];
-    this.emitEvent('agent:remove', { agentId: id, archivedRecord });
-    const poster = this.state.agents.pm ? 'pm' : 'system';
-    this.postBoardMessage({ from: poster, text: `🔥 Dismissed ${ag.name} (${ag.title}) — final usage archived (${u.totalTokens.toLocaleString()} tok, $${u.estimatedCostUsd.toFixed(4)}).`, triggerHandoff: false });
-    this.scheduleSave();
-    return { fired: true, agentId: id, archivedRecord };
-  }
-
-  bulkFireAgents(agentIds = [], reason = 'Bulk dismissed from Team Manager') {
-    const list = Array.isArray(agentIds) ? agentIds : [];
-    const fired = [];
-    for (const rawId of list) {
-      if (this.state.agents[rawId] || this.state.agents[normalizeRoleId(rawId)]) {
-        fired.push(this.fireAgent(rawId, { reason }));
-      }
-    }
-    return { firedCount: fired.length, fired };
-  }
-
-  applyStaffingPlan(plan = {}) {
-    const depts = Array.isArray(plan.departments) ? plan.departments : [];
-    const targetAgents = Array.isArray(plan.agents) ? plan.agents : [];
-    const closeDisabled = plan.closeDisabledDepartments !== false;
-
-    const hired = [];
-    const fired = [];
-
-    // 1. Open enabled departments (if missing and a plot is open)
-    const enabledDeptIds = new Set(['main-hq']);
-    for (const d of depts) {
-      const deptId = d.id || slugify(d.name || d.template || 'dept');
-      if (d.enabled === false) {
-        if (closeDisabled && deptId !== 'main-hq' && this.state.companies[deptId] && !this.state.companies[deptId].isDefault) {
-          this.deleteCompany(deptId);
-        }
-        continue;
-      }
-      enabledDeptIds.add(deptId);
-      if (!this.state.companies[deptId]) {
-        const usedPlots = new Set(Object.values(this.state.companies).map((c) => c.plotIndex));
-        if (usedPlots.size < BUILDING_SLOTS.length) {
-          this.createCompany({
-            forcedId: deptId,
-            name: d.name || COMPANY_TEMPLATES[d.template]?.label || deptId,
-            purpose: d.purpose,
-            template: d.template || 'custom',
-            spawnStarterTeam: false,
-          });
-        }
-      }
-    }
-
-    // 2. Build enabled agent list capped at maxWorkers
-    const enabledRoster = targetAgents
-      .filter((a) => a.enabled !== false && enabledDeptIds.has(a.companyId || 'main-hq'))
-      .slice(0, this.state.maxWorkers);
-    const keepIds = new Set(enabledRoster.map((a) => slugify(a.id || a.name)));
-
-    // 3. Fire excess agents not in the target plan (archiving usage cleanly)
-    for (const existingId of Object.keys(this.state.agents)) {
-      if (!keepIds.has(existingId)) {
-        const res = this.fireAgent(existingId, { reason: 'Trimmed by Smart Staffing Plan' });
-        fired.push(res.agentId);
-      }
-    }
-
-    // 4. Keep/update matching agents or hire missing ones
-    for (const spec of enabledRoster) {
-      const id = slugify(spec.id || spec.name);
-      const targetCoId = this.state.companies[spec.companyId] ? spec.companyId : 'main-hq';
-      if (this.state.agents[id]) {
-        const ag = this.state.agents[id];
-        if (ag.companyId !== targetCoId) this.moveAgent(id, targetCoId);
-        if (spec.llmModel) ag.llmModel = spec.llmModel;
-        if (spec.title) ag.title = String(spec.title).slice(0, 44);
-        if (spec.brief) {
-          ag.brief = String(spec.brief).slice(0, 180);
-          ag.currentActivity = ag.brief;
-        }
-        if (ag.usage) ag.usage.estimatedCostUsd = estimateCostUsd(ag.llmModel, ag.usage);
-        ag.lastUpdatedAt = nowIso();
-      } else if (Object.keys(this.state.agents).length < this.state.maxWorkers) {
-        const created = this.hireAgent({
-          forcedId: id,
-          name: spec.name,
-          title: spec.title,
-          rolePreset: spec.rolePreset || 'specialist',
-          companyId: targetCoId,
-          llmModel: spec.llmModel,
-          brief: spec.brief,
-        });
-        hired.push(created.id);
-      }
-    }
-
-    // 5. Sync project & Kanban stories
-    if (plan.projectName || plan.mission || (Array.isArray(plan.stories) && plan.stories.length)) {
-      this.syncPlan({
-        name: plan.projectName || this.state.project.name,
-        mission: plan.mission || this.state.project.mission,
-        phase: `Smart Plan Applied — ${Object.keys(this.state.agents).length} Agents`,
-        stories: plan.stories,
-        live: false,
-      });
-    }
-
-    const snapshot = this.getSnapshot();
-    this.emitEvent('state:reset', { snapshot });
-    this.postBoardMessage({
-      from: this.state.agents.pm ? 'pm' : (Object.keys(this.state.agents)[0] || 'system'),
-      text: `🧠 Smart Staffing Plan applied: ${Object.keys(this.state.companies).length} active department(s), ${Object.keys(this.state.agents).length} active agent(s) (+${hired.length} hired, -${fired.length} archived).`,
-      triggerHandoff: false,
-    });
-    this.scheduleSave();
-    return {
-      applied: true,
-      activeCompanies: Object.keys(this.state.companies).length,
-      activeAgents: Object.keys(this.state.agents).length,
-      hired,
-      fired,
-      snapshot,
-    };
-  }
-
-  ensureAgent(rawId, meta = {}) {
-    const id = normalizeRoleId(rawId);
-    if (this.state.agents[id]) return this.state.agents[id];
-    return this.hireAgent({
-      name: meta.name || id.toUpperCase(),
-      title: meta.title || 'Swarm Developer',
-      rolePreset: meta.rolePreset || 'overflow-dev',
-      companyId: meta.companyId || 'main-hq',
-      llmModel: meta.model || meta.llmModel,
-      brief: meta.brief || 'Executing elastic swarm workstream',
-    });
-  }
-
-  removeOverflowAgent(rawId) {
-    const id = normalizeRoleId(rawId);
-    if (!this.state.agents[id]?.isOverflow) return false;
-    this.fireAgent(id, { reason: 'Elastic slice completed' });
-    return true;
+  emitEvent(type, payload = {}) {
+    const ev = { type, ...payload, ts: new Date().toISOString() };
+    this.emit('event', ev);
+    return ev;
   }
 
   setMode(mode) {
-    if (this.state.mode === mode) return;
-    this.state.mode = mode;
-    this.emitEvent('mode:change', { mode });
+    this.state.mode = mode === 'live' ? 'live' : 'demo';
     this.scheduleSave();
+    this.emitEvent('mode:changed', { mode: this.state.mode });
   }
 
   setLighting(lighting) {
-    if (!['day', 'golden', 'night'].includes(lighting)) return;
+    if (!['day', 'sunset', 'night'].includes(lighting)) return this.state.lighting;
     this.state.lighting = lighting;
-    this.emitEvent('lighting:change', { lighting });
     this.scheduleSave();
+    this.emitEvent('lighting:changed', { lighting });
+    return lighting;
   }
 
-  syncPlan({ name, mission, phase, workspacePath, stories, live = false } = {}) {
-    if (live) this.setMode('live');
-    if (name) this.state.project.name = String(name).slice(0, 90);
-    if (mission) this.state.project.mission = String(mission).slice(0, 320);
-    if (phase) this.state.project.phase = String(phase).slice(0, 90);
-    if (workspacePath) this.state.project.workspacePath = String(workspacePath);
-    this.state.project.updatedAt = nowIso();
-    if (Array.isArray(stories) && stories.length > 0) {
-      this.state.plan.stories = stories.slice(0, 40).map((s, idx) => ({
-        id: String(s.id || `S${idx + 1}`).slice(0, 12),
-        title: String(s.title || 'Untitled story').slice(0, 120),
-        status: ['backlog', 'in_progress', 'qa', 'done'].includes(s.status) ? s.status : 'backlog',
-        owner: normalizeRoleId(s.owner || 'worker'),
-        companyId: s.companyId || 'main-hq',
-        acceptance: Array.isArray(s.acceptance) ? s.acceptance.slice(0, 6).map(String) : [],
-      }));
+  saveScoutResult(scout) {
+    this.state.projectBrief = {
+      ...this.state.projectBrief,
+      projectName: this.state.projectBrief.projectName || scout.name,
+      contextPack: scout.projectContextPack,
+      techStack: scout.stack?.length ? scout.stack : this.state.projectBrief.techStack,
+      detectedCommands: scout.commands || {},
+      scoutedAt: new Date().toISOString(),
+      version: Number(this.state.projectBrief.version || 1) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    for (const agent of Object.values(this.state.agents)) {
+      agent.sharedBriefVersion = this.state.projectBrief.version;
     }
-    this.recomputeServerHealth();
-    this.emitEvent('plan:sync', { project: this.state.project, plan: this.state.plan, serverHealth: this.state.serverHealth });
+    this.logDecision('scout', `Scouted ${scout.name} (${scout.lineCount} lines, ~${scout.approxTokens} tokens, 0 files written).`);
     this.scheduleSave();
-    return { project: this.state.project, plan: this.state.plan };
+    this.emitEvent('project:scouted', { brief: this.state.projectBrief, lineCount: scout.lineCount });
+    return this.state.projectBrief;
   }
 
-  updateAgent(rawId, patch = {}, { live = false } = {}) {
-    if (live) this.setMode('live');
-    const agent = this.ensureAgent(rawId, patch);
-    if (patch.status && ['working', 'thinking', 'walking', 'war_room', 'handoff', 'waiting', 'error'].includes(patch.status)) {
-      agent.status = patch.status;
+  setupProject(payload = {}) {
+    const rec = recommendBlueprint({
+      projectType: payload.projectType || payload.project_type || this.state.projectBrief.projectType,
+      budgetTier: payload.budgetTier || payload.budget_tier || this.state.projectBrief.budgetTier,
+      goal: payload.goal || payload.vision || this.state.projectBrief.goal,
+      seatedAgentIds: payload.seatedAgentIds || payload.seated_agents,
+    });
+
+    const nextVersion = Number(this.state.projectBrief.version || 1) + 1;
+    const rawPersonalities = payload.personalities || {};
+    const seatedIds = rec.seatedAgentIds.map((id) => normalizeRoleId(id)).filter((id) => Boolean(ROLES[id]));
+    const personalities = {};
+    for (const id of seatedIds) {
+      personalities[id] = PERSONALITIES[rawPersonalities[id]]
+        ? rawPersonalities[id]
+        : (this.state.agents[id]?.personality || ROLES[id].defaultPersonality);
     }
-    if (patch.targetZone && ['desk', 'war_room', 'lounge', 'handoff'].includes(patch.targetZone)) {
-      agent.targetZone = patch.targetZone;
-    } else if (patch.status === 'war_room') {
-      agent.targetZone = 'war_room';
-    } else if (patch.status === 'waiting') {
-      agent.targetZone = 'lounge';
-    } else if (patch.status === 'working' || patch.status === 'thinking') {
-      agent.targetZone = 'desk';
-    }
-    if (patch.currentActivity) {
-      agent.currentActivity = String(patch.currentActivity).slice(0, 180);
-      if (!patch.spokenStatus) {
-        agent.spokenStatus = `Right now I'm ${agent.currentActivity.charAt(0).toLowerCase()}${agent.currentActivity.slice(1)}.`;
+
+    const toArray = (v, fallback) => {
+      if (Array.isArray(v)) return v.map((s) => String(s).trim()).filter(Boolean);
+      if (typeof v === 'string' && v.trim()) return v.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+      return fallback;
+    };
+
+    const brief = {
+      ...this.state.projectBrief,
+      schemaVersion: '3.0.0',
+      projectName: String(payload.projectName || payload.project_name || this.state.projectBrief.projectName || path.basename(this.projectRoot)).trim(),
+      projectType: normalizeProjectType(rec.projectType),
+      vision: String(payload.vision ?? this.state.projectBrief.vision).trim(),
+      audience: String(payload.audience ?? this.state.projectBrief.audience).trim(),
+      goal: String(payload.goal ?? this.state.projectBrief.goal).trim(),
+      features: toArray(payload.features, this.state.projectBrief.features),
+      designNotes: String(payload.designNotes ?? payload.design_notes ?? this.state.projectBrief.designNotes).trim(),
+      techStack: toArray(payload.techStack ?? payload.tech_stack, this.state.projectBrief.techStack),
+      nonGoals: toArray(payload.nonGoals ?? payload.non_goals, this.state.projectBrief.nonGoals),
+      edgeCases: toArray(payload.edgeCases ?? payload.edge_cases, this.state.projectBrief.edgeCases),
+      budgetTier: rec.budgetTier,
+      approvalGates: toArray(payload.approvalGates ?? payload.approval_gates, this.state.projectBrief.approvalGates),
+      seatedAgentIds: seatedIds,
+      personalities,
+      version: nextVersion,
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Archive usage for agents being unseated so history is never lost
+    const nextSet = new Set(seatedIds);
+    for (const [oldId, oldAgent] of Object.entries(this.state.agents)) {
+      if (!nextSet.has(oldId) && oldAgent.usage?.totalTokens > 0) {
+        this.state.archivedUsage.push({
+          id: oldId,
+          name: oldAgent.name,
+          title: oldAgent.title,
+          department: oldAgent.department,
+          reason: 'Unseated during Project Setup',
+          usage: { ...oldAgent.usage },
+          archivedAt: new Date().toISOString(),
+        });
       }
     }
-    if (patch.spokenStatus) agent.spokenStatus = String(patch.spokenStatus).slice(0, 320);
-    if (patch.activeFile) {
-      agent.activeFile = String(patch.activeFile).slice(0, 180);
-      agent.screenTitle = agent.activeFile;
-    }
-    if (patch.screenType && ['code', 'diff', 'terminal', 'prd', 'design', 'qa'].includes(patch.screenType)) {
-      agent.screenType = patch.screenType;
-    }
-    if (patch.screenTitle) agent.screenTitle = String(patch.screenTitle).slice(0, 140);
-    if (Array.isArray(patch.screenLines)) agent.screenLines = patch.screenLines.slice(0, 28).map((l) => String(l).slice(0, 140));
-    if (patch.llmModel) {
-      agent.llmModel = String(patch.llmModel).slice(0, 40);
-      if (agent.usage) agent.usage.estimatedCostUsd = estimateCostUsd(agent.llmModel, agent.usage);
-    }
-    if (typeof patch.incrementStep === 'number' && patch.incrementStep > 0) {
-      agent.stepsCount += patch.incrementStep;
-      this.recordUsage(agent.id, {
-        inputTokens: 640 * patch.incrementStep,
-        outputTokens: 210 * patch.incrementStep,
-        cacheReadTokens: 1200 * patch.incrementStep,
-        toolCalls: patch.incrementStep,
-        activeSeconds: 18 * patch.incrementStep,
-      });
-    } else if (agent.status === 'waiting') {
-      this.recordUsage(agent.id, { idleZeroTokenSeconds: 10 });
+
+    const nextAgents = {};
+    for (const id of seatedIds.slice(0, MAX_DESKS)) {
+      const existing = this.state.agents[id];
+      const spec = getRoleSpec(id);
+      if (existing) {
+        nextAgents[id] = {
+          ...existing,
+          personality: personalities[id],
+          sharedBriefVersion: nextVersion,
+        };
+      } else if (spec) {
+        nextAgents[id] = this.buildAgentRecord(id, {
+          personality: personalities[id],
+          sharedBriefVersion: nextVersion,
+          zone: ['po', 'critic'].includes(id) ? 'war_room' : 'desk',
+          status: ['po', 'critic'].includes(id) ? 'war_room' : 'idle',
+        });
+      }
+      if (!Array.isArray(this.state.chats[id])) {
+        this.state.chats[id] = [
+          {
+            id: `msg_${randomUUID().slice(0, 8)}`,
+            sender: 'agent',
+            agentId: id,
+            text: `Seated for ${brief.projectName} (${brief.projectType}) — synced on shared projectBrief v${nextVersion}.`,
+            ts: new Date().toISOString(),
+          },
+        ];
+      }
     }
 
-    agent.lastUpdatedAt = nowIso();
-    const eventText = patch.eventText || patch.currentActivity;
-    if (eventText) {
-      agent.recentEvents.unshift({ ts: agent.lastUpdatedAt, kind: agent.status, text: String(eventText).slice(0, 200) });
-      if (agent.recentEvents.length > 24) agent.recentEvents.length = 24;
-    }
-    this.recomputeServerHealth();
-    this.emitEvent('agent:update', { agent, serverHealth: this.state.serverHealth });
+    this.state.projectBrief = brief;
+    this.state.agents = nextAgents;
+    this.state.activeOptions = buildTradeOffOptions({
+      goal: brief.goal,
+      projectType: brief.projectType,
+      brief,
+      seatedAgentIds: seatedIds,
+    });
+    this.logDecision('setup', `Configured ${brief.projectName} (${brief.projectType}) with ${seatedIds.length} agents & budget ${brief.budgetTier}.`);
     this.scheduleSave();
+    this.emitEvent('project:setup', { snapshot: this.getSnapshot() });
+    return {
+      ok: true,
+      projectBrief: brief,
+      blueprint: rec.blueprint,
+      seatedCount: seatedIds.length,
+      activeOptions: this.state.activeOptions,
+      snapshot: this.getSnapshot(),
+    };
+  }
+
+  updateProjectBrief(patch = {}) {
+    const nextVersion = Number(this.state.projectBrief.version || 1) + 1;
+    const updated = { ...this.state.projectBrief };
+    const mapKeys = {
+      project_name: 'projectName',
+      projectName: 'projectName',
+      project_type: 'projectType',
+      projectType: 'projectType',
+      vision: 'vision',
+      audience: 'audience',
+      goal: 'goal',
+      features: 'features',
+      design_notes: 'designNotes',
+      designNotes: 'designNotes',
+      tech_stack: 'techStack',
+      techStack: 'techStack',
+      non_goals: 'nonGoals',
+      nonGoals: 'nonGoals',
+      edge_cases: 'edgeCases',
+      edgeCases: 'edgeCases',
+      budget_tier: 'budgetTier',
+      budgetTier: 'budgetTier',
+      approval_gates: 'approvalGates',
+      approvalGates: 'approvalGates',
+    };
+    for (const [k, v] of Object.entries(patch)) {
+      const dest = mapKeys[k];
+      if (!dest || v === undefined) continue;
+      if (dest === 'projectType') updated[dest] = normalizeProjectType(v);
+      else if (dest === 'budgetTier') updated[dest] = BUDGET_TIERS[v] ? v : updated.budgetTier;
+      else updated[dest] = v;
+    }
+    updated.version = nextVersion;
+    updated.updatedAt = new Date().toISOString();
+    this.state.projectBrief = updated;
+    for (const agent of Object.values(this.state.agents)) {
+      agent.sharedBriefVersion = nextVersion;
+    }
+    const note = patch.decision_note || patch.decisionNote || `Updated projectBrief v${nextVersion}.`;
+    this.logDecision('po_sync', note);
+    this.scheduleSave();
+    this.emitEvent('project:brief', { projectBrief: updated });
+    return updated;
+  }
+
+  hireAgent(payload = {}) {
+    const currentCount = Object.keys(this.state.agents).length;
+    if (currentCount >= MAX_DESKS) {
+      throw new Error(`Office is at full capacity (${MAX_DESKS} desks). Fire a seat before hiring.`);
+    }
+    const rawId = payload.agent_id || payload.agentId || payload.roleId || payload.id || '';
+    const normId = rawId ? normalizeRoleId(rawId) : '';
+    let id = normId;
+    if (!id || this.state.agents[id]) {
+      // Pick first unseated canonical role in requested department if possible
+      const dept = getDepartmentSpec(payload.department);
+      const candidates = dept ? dept.seatIds : Object.keys(ROLES);
+      const free = candidates.find((cid) => !this.state.agents[cid]);
+      id = free || `${normId || 'specialist'}_${randomUUID().slice(0, 4)}`;
+    }
+
+    const spec = getRoleSpec(normId || id);
+    const agent = this.buildAgentRecord(spec || id, {
+      id,
+      name: payload.name || spec?.name || id,
+      title: payload.title || spec?.title || 'Specialist',
+      department: payload.department || spec?.department || 'software',
+      personality: payload.personality || spec?.defaultPersonality || 'Pragmatic Builder',
+      modelTier: payload.model_tier || payload.modelTier || spec?.modelTier || 'Tier 2 (Hands)',
+      llmModel: payload.llmModel || spec?.llmModel || 'Carbon / Sonnet / flash',
+      brief: payload.brief || spec?.specialty || 'Support the active project sprint.',
+      deskIndex: Number.isInteger(payload.deskIndex) ? payload.deskIndex : undefined,
+      sharedBriefVersion: this.state.projectBrief.version || 1,
+    });
+
+    this.state.agents[agent.id] = agent;
+    if (!this.state.projectBrief.seatedAgentIds.includes(agent.id)) {
+      this.state.projectBrief.seatedAgentIds.push(agent.id);
+    }
+    this.state.projectBrief.personalities[agent.id] = agent.personality;
+    this.state.chats[agent.id] = [
+      {
+        id: `msg_${randomUUID().slice(0, 8)}`,
+        sender: 'agent',
+        agentId: agent.id,
+        text: `Joined ${DEPARTMENTS[agent.department]?.name || agent.department} for ${this.state.projectBrief.projectName}!`,
+        ts: new Date().toISOString(),
+      },
+    ];
+    this.logDecision('hire', `Seated ${agent.name} (@${agent.id}, ${agent.personality}) at desk #${agent.deskIndex + 1}.`);
+    this.scheduleSave();
+    this.emitEvent('agent:hired', { agent });
     return agent;
   }
 
-  postBoardMessage({ from, to = null, text, triggerHandoff = true, live = false }) {
-    if (live) this.setMode('live');
-    const fromId = normalizeRoleId(from);
-    const toId = to ? normalizeRoleId(to) : null;
-    const msg = { id: randomUUID(), from: fromId, to: toId, text: String(text || '').slice(0, 320), ts: nowIso() };
-    this.state.boardMessages.unshift(msg);
-    if (this.state.boardMessages.length > 60) this.state.boardMessages.length = 60;
-    this.emitEvent('board:post', { message: msg });
-    if (triggerHandoff && toId && toId !== fromId && this.state.agents[toId] && this.state.agents[fromId]) {
-      this.emitEvent('agent:handoff', { from: fromId, to: toId, text: msg.text });
+  fireAgent(agentId, { reason = 'Removed from single office' } = {}) {
+    const id = normalizeRoleId(agentId);
+    const agent = this.state.agents[id];
+    if (!agent) {
+      throw new Error(`Agent not seated: ${agentId}`);
     }
+    this.state.archivedUsage.push({
+      id: agent.id,
+      name: agent.name,
+      title: agent.title,
+      department: agent.department,
+      reason,
+      usage: { ...agent.usage },
+      archivedAt: new Date().toISOString(),
+    });
+    delete this.state.agents[id];
+    this.state.projectBrief.seatedAgentIds = this.state.projectBrief.seatedAgentIds.filter((x) => x !== id);
+    this.logDecision('fire', `Removed ${agent.name} (@${id}) — reason: ${reason}`);
     this.scheduleSave();
-    return msg;
+    this.emitEvent('agent:fired', { agentId: id, reason });
+    return { ok: true, firedId: id, name: agent.name, archivedUsageCount: this.state.archivedUsage.length };
   }
 
-  appendChatMessage(rawAgentId, { sender, text, deliveryStatus = 'instant', directiveId = null }) {
-    const id = normalizeRoleId(rawAgentId);
-    const ag = this.state.agents[id];
-    if (!ag) throw new Error(`Agent not found: ${rawAgentId}`);
-    if (!this.state.directChats[id]) this.state.directChats[id] = [];
-    const entry = { id: randomUUID(), sender, text: String(text || '').slice(0, 1200), deliveryStatus, directiveId, ts: nowIso() };
-    this.state.directChats[id].push(entry);
-    if (this.state.directChats[id].length > 80) this.state.directChats[id] = this.state.directChats[id].slice(-80);
-    if (sender === 'agent') {
-      ag.unreadCount = (ag.unreadCount || 0) + 1;
-      if (deliveryStatus === 'instant') {
-        this.recordUsage(id, { inputTokens: 180, outputTokens: 85, activeSeconds: 2 });
+  updateAgentStatus(agentId, patch = {}, { live = false } = {}) {
+    if (live) this.state.mode = 'live';
+    const id = normalizeRoleId(agentId);
+    let agent = this.state.agents[id];
+    if (!agent) {
+      // Allow status updates to gracefully seat an existing canonical role if under cap
+      if (ROLES[id] && Object.keys(this.state.agents).length < MAX_DESKS) {
+        agent = this.hireAgent({ agent_id: id });
+      } else {
+        throw new Error(`Agent not seated: ${agentId}`);
       }
     }
-    this.emitEvent('chat:message', { agentId: id, message: entry });
+
+    const nextZone = patch.zone || patch.targetZone || agent.zone;
+    const nextStatus = patch.status || agent.status;
+    if (nextZone === 'lounge' && agent.zone !== 'lounge') {
+      agent.usage.idleParkedCount = Number(agent.usage.idleParkedCount || 0) + 1;
+    }
+
+    agent.status = nextStatus;
+    agent.zone = nextZone;
+    if (patch.activity !== undefined || patch.currentActivity !== undefined) {
+      agent.activity = String(patch.activity ?? patch.currentActivity).slice(0, 180);
+    }
+    if (patch.activeFile !== undefined || patch.active_file !== undefined) {
+      agent.activeFile = String(patch.activeFile ?? patch.active_file).slice(0, 160);
+    }
+    if (patch.bubble) agent.bubble = String(patch.bubble).slice(0, 8);
+    else if (nextZone === 'lounge') agent.bubble = '☕';
+    else if (nextStatus === 'critique') agent.bubble = '🔥';
+    else if (nextStatus === 'qa') agent.bubble = '🧪';
+    else if (nextStatus === 'war_room') agent.bubble = '💬';
+    else if (nextStatus === 'working') {
+      agent.bubble = ['ui_ux', 'game_dev', 'video_prod'].includes(agent.department) ? '🎨' : '⌨️';
+    }
+    if (patch.personality && PERSONALITIES[patch.personality]) {
+      agent.personality = patch.personality;
+      this.state.projectBrief.personalities[id] = patch.personality;
+    }
+    if (Number(patch.tokensDelta || patch.tokens_delta || 0) > 0) {
+      const tok = Number(patch.tokensDelta || patch.tokens_delta);
+      this.logUsage({ agent_id: id, input_tokens: Math.round(tok * 0.65), output_tokens: Math.round(tok * 0.35), calls: 1 });
+    }
     this.scheduleSave();
+    this.emitEvent('agent:updated', { agent });
+    return agent;
+  }
+
+  assignTask(payload = {}) {
+    const ownerId = normalizeRoleId(payload.owner || 'fe_dev');
+    const owner = this.state.agents[ownerId];
+    const department = getDepartmentSpec(payload.department || owner?.department)?.id || 'software';
+    const fileGlobs = Array.isArray(payload.file_globs || payload.fileGlobs)
+      ? (payload.file_globs || payload.fileGlobs).map((g) => String(g).trim()).filter(Boolean)
+      : [];
+
+    // Enforce disjoint fileGlobs awareness across active in_progress tasks
+    const conflicts = [];
+    if (fileGlobs.length) {
+      for (const existing of this.state.tasks) {
+        if (existing.status === 'in_progress' && existing.owner !== ownerId && Array.isArray(existing.fileGlobs)) {
+          const hits = globPrefixOverlap(fileGlobs, existing.fileGlobs);
+          if (hits.length) {
+            conflicts.push({ taskId: existing.id, owner: existing.owner, overlaps: hits });
+          }
+        }
+      }
+    }
+
+    const id = payload.id || `S${this.state.tasks.length + 1}`;
+    const task = {
+      id,
+      title: String(payload.title || 'Untitled task').trim(),
+      owner: ownerId,
+      department,
+      status: payload.status || 'in_progress',
+      fileGlobs,
+      acceptance: Array.isArray(payload.acceptance) ? payload.acceptance : [],
+      conflicts,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const idx = this.state.tasks.findIndex((t) => t.id === id);
+    if (idx >= 0) this.state.tasks[idx] = { ...this.state.tasks[idx], ...task, updatedAt: new Date().toISOString() };
+    else this.state.tasks.push(task);
+
+    if (owner && task.status === 'in_progress') {
+      this.updateAgentStatus(ownerId, {
+        status: ownerId === 'qa_lead' ? 'qa' : (ownerId === 'critic' ? 'critique' : 'working'),
+        zone: ownerId === 'po' || ownerId === 'architect' || ownerId === 'critic' ? 'war_room' : 'desk',
+        activity: `${task.id}: ${task.title}`,
+        activeFile: fileGlobs[0] || '',
+      });
+    }
+    this.logDecision('task', `Assigned ${task.id} (${task.title}) to @${ownerId}${conflicts.length ? ' [WARNING: overlapping fileGlobs]' : ''}.`);
+    this.scheduleSave();
+    this.emitEvent('task:assigned', { task, conflicts });
+    return { task, conflicts };
+  }
+
+  updateTask(taskId, patch = {}) {
+    const idx = this.state.tasks.findIndex((t) => t.id === taskId);
+    if (idx < 0) throw new Error(`Task not found: ${taskId}`);
+    const updated = { ...this.state.tasks[idx], ...patch, updatedAt: new Date().toISOString() };
+    this.state.tasks[idx] = updated;
+    if (updated.status === 'done' && this.state.agents[updated.owner]) {
+      this.updateAgentStatus(updated.owner, {
+        status: 'idle',
+        zone: 'lounge',
+        bubble: '☕',
+        activity: `${updated.id} shipped — parked in Coffee Lounge (0 tokens)`,
+      });
+    }
+    this.scheduleSave();
+    this.emitEvent('task:updated', { task: updated });
+    return updated;
+  }
+
+  logUsage(entry = {}) {
+    const id = normalizeRoleId(entry.agent_id || entry.agentId || 'fe_dev');
+    const agent = this.state.agents[id];
+    const input = Math.max(0, Number(entry.input_tokens ?? entry.inputTokens ?? 0));
+    const output = Math.max(0, Number(entry.output_tokens ?? entry.outputTokens ?? 0));
+    const total = input + output || Math.max(0, Number(entry.total_tokens ?? entry.totalTokens ?? 0));
+    const calls = Math.max(0, Number(entry.calls ?? 1));
+    const tier = entry.model_tier || entry.modelTier || agent?.modelTier || 'Tier 2 (Hands)';
+    const rate = TOKEN_RATES_PER_1K[tier] ?? 0.002;
+    const usd = Number(((total / 1000) * rate).toFixed(5));
+
+    if (agent) {
+      agent.usage.inputTokens += input;
+      agent.usage.outputTokens += output;
+      agent.usage.totalTokens += total;
+      agent.usage.calls += calls;
+      agent.usage.estimatedUsd = Number((agent.usage.estimatedUsd + usd).toFixed(5));
+    }
+    if (entry.note) this.logDecision('usage', `@${id}: ${entry.note} (+${total} tok)`);
+    this.scheduleSave();
+    this.emitEvent('usage:logged', { agentId: id, totalTokens: total, estimatedUsd: usd });
+    return this.getUsageReport();
+  }
+
+  recordQaGate(payload = {}) {
+    const qa = {
+      status: payload.passed === true ? 'passed' : (payload.passed === false ? 'failed' : 'pending'),
+      verifier: 'qa_lead',
+      command: payload.command || this.state.qaGate?.command || null,
+      checklist: Array.isArray(payload.checklist) && payload.checklist.length
+        ? payload.checklist
+        : this.state.qaGate.checklist,
+      output: String(payload.output || '').slice(0, 4000),
+      passed: typeof payload.passed === 'boolean' ? payload.passed : null,
+      ranAt: new Date().toISOString(),
+    };
+    this.state.qaGate = qa;
+    if (this.state.agents.qa_lead) {
+      this.updateAgentStatus('qa_lead', {
+        status: qa.passed === true ? 'idle' : 'qa',
+        zone: qa.passed === true ? 'lounge' : 'desk',
+        bubble: qa.passed === true ? '☕' : '🧪',
+        activity: qa.passed === true ? 'QA Gate PASSED — back in Lounge (0 tokens)' : 'QA Gate running checks',
+      });
+    }
+    this.logDecision('qa', `QA Gate ${qa.status.toUpperCase()}${qa.command ? ` (${qa.command})` : ''}.`);
+    this.scheduleSave();
+    this.emitEvent('qa:updated', { qaGate: qa });
+    return qa;
+  }
+
+  setActiveOptions(options) {
+    this.state.activeOptions = options;
+    this.scheduleSave();
+    this.emitEvent('options:updated', { activeOptions: options });
+    return options;
+  }
+
+  appendChat(agentId, msg) {
+    const id = normalizeRoleId(agentId);
+    if (!Array.isArray(this.state.chats[id])) this.state.chats[id] = [];
+    const entry = {
+      id: `msg_${randomUUID().slice(0, 8)}`,
+      sender: msg.sender || 'user',
+      agentId: id,
+      text: String(msg.text || ''),
+      deliveryStatus: msg.deliveryStatus || 'instant',
+      directiveId: msg.directiveId || null,
+      poSync: msg.poSync || null,
+      ts: new Date().toISOString(),
+    };
+    this.state.chats[id].push(entry);
+    if (this.state.chats[id].length > 100) this.state.chats[id] = this.state.chats[id].slice(-100);
+    if (entry.sender === 'agent' && this.state.agents[id]) {
+      this.state.agents[id].unreadCount = Number(this.state.agents[id].unreadCount || 0) + 1;
+    }
+    this.scheduleSave();
+    this.emitEvent('chat:message', { agentId: id, message: entry });
     return entry;
   }
 
-  clearUnread(rawAgentId) {
-    const id = normalizeRoleId(rawAgentId);
+  appendDepartmentChat(deptId, msg) {
+    const dept = getDepartmentSpec(deptId);
+    const id = dept ? dept.id : String(deptId || 'leadership');
+    if (!Array.isArray(this.state.departmentChats[id])) this.state.departmentChats[id] = [];
+    const entry = {
+      id: `dmsg_${randomUUID().slice(0, 8)}`,
+      departmentId: id,
+      sender: msg.sender || 'user',
+      agentId: msg.agentId || null,
+      agentName: msg.agentName || (msg.sender === 'user' ? 'CEO' : 'Agent'),
+      personality: msg.personality || null,
+      text: String(msg.text || ''),
+      ts: new Date().toISOString(),
+    };
+    this.state.departmentChats[id].push(entry);
+    if (this.state.departmentChats[id].length > 120) this.state.departmentChats[id] = this.state.departmentChats[id].slice(-120);
+    this.scheduleSave();
+    this.emitEvent('department:chat', { departmentId: id, message: entry });
+    return entry;
+  }
+
+  clearUnread(agentId) {
+    const id = normalizeRoleId(agentId);
     if (this.state.agents[id]) {
       this.state.agents[id].unreadCount = 0;
       this.scheduleSave();
     }
   }
 
-  queueDirective(rawAgentId, text) {
-    const id = normalizeRoleId(rawAgentId);
-    if (!this.state.agents[id]) throw new Error(`Agent not found: ${rawAgentId}`);
-    if (!this.state.pendingDirectives[id]) this.state.pendingDirectives[id] = [];
-    const directive = { id: `dir-${randomUUID().slice(0, 8)}`, agentId: id, text: String(text || '').slice(0, 1000), status: 'queued', createdAt: nowIso(), pickedUpAt: null, repliedAt: null, reply: null };
-    this.state.pendingDirectives[id].push(directive);
-    this.emitEvent('directive:queued', { agentId: id, directive });
+  queueDirective(agentId, text) {
+    const d = {
+      id: `dir_${randomUUID().slice(0, 8)}`,
+      agentId: normalizeRoleId(agentId),
+      text: String(text || ''),
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+      reply: null,
+    };
+    this.state.directives.push(d);
     this.scheduleSave();
-    return directive;
+    this.emitEvent('directive:queued', { directive: d });
+    return d;
   }
 
-  pollDirectives(rawAgentId = '*') {
-    const targetAll = !rawAgentId || rawAgentId === '*';
-    const picked = [];
-    const keys = targetAll ? Object.keys(this.state.pendingDirectives) : [normalizeRoleId(rawAgentId)];
-    for (const k of keys) {
-      for (const d of this.state.pendingDirectives[k] || []) {
-        if (d.status === 'queued') {
-          d.status = 'picked_up';
-          d.pickedUpAt = nowIso();
-          picked.push({ ...d });
-          const msg = (this.state.directChats[k] || []).find((m) => m.directiveId === d.id);
-          if (msg) msg.deliveryStatus = 'picked_up';
-        }
-      }
-    }
-    if (picked.length > 0) {
-      this.emitEvent('directive:polled', { directives: picked });
-      this.scheduleSave();
-    }
-    return picked;
+  pollDirectives(agentId = '*') {
+    const want = agentId === '*' ? null : normalizeRoleId(agentId);
+    const found = this.state.directives.filter((d) => d.status === 'pending' && (!want || d.agentId === want));
+    return found;
   }
 
-  replyDirective(rawAgentId, directiveId, replyText) {
-    const id = normalizeRoleId(rawAgentId);
-    let found = (this.state.pendingDirectives[id] || []).find((d) => d.id === directiveId);
-    if (!found && directiveId) {
-      for (const arr of Object.values(this.state.pendingDirectives)) {
-        const hit = arr.find((d) => d.id === directiveId);
-        if (hit) { found = hit; break; }
-      }
-    }
-    const targetId = found ? found.agentId : id;
-    if (found) {
-      found.status = 'replied';
-      found.repliedAt = nowIso();
-      found.reply = String(replyText || '');
-      const umsg = (this.state.directChats[targetId] || []).find((m) => m.directiveId === found.id);
-      if (umsg) umsg.deliveryStatus = 'replied';
-    }
-    const agentMsg = this.appendChatMessage(targetId, {
+  replyDirective(agentId, directiveId, reply) {
+    const dir = this.state.directives.find((d) => d.id === directiveId);
+    if (!dir) throw new Error(`Directive not found: ${directiveId}`);
+    dir.status = 'replied';
+    dir.reply = String(reply || '');
+    dir.repliedAt = new Date().toISOString();
+    const msg = this.appendChat(agentId || dir.agentId, {
       sender: 'agent',
-      text: String(replyText || 'Done — directive executed.'),
+      text: dir.reply,
       deliveryStatus: 'replied',
-      directiveId: found ? found.id : directiveId || null,
+      directiveId: dir.id,
     });
-    this.recordUsage(targetId, { inputTokens: 920, outputTokens: 320, cacheReadTokens: 1600, toolCalls: 2, activeSeconds: 20 });
-    this.emitEvent('directive:replied', { agentId: targetId, directiveId: found ? found.id : directiveId, message: agentMsg });
     this.scheduleSave();
-    return { directive: found || null, message: agentMsg };
+    return { ok: true, directive: dir, message: msg };
   }
 
-  recomputeServerHealth() {
-    const list = Object.values(this.state.agents);
-    if (list.some((a) => a.status === 'error')) this.state.serverHealth = 'error';
-    else if (this.state.plan.stories.some((s) => s.status === 'qa')) this.state.serverHealth = 'testing';
-    else this.state.serverHealth = 'ok';
+  logDecision(source, summary) {
+    this.state.decisionLog.push({
+      id: `dec_${randomUUID().slice(0, 8)}`,
+      source,
+      summary: String(summary || ''),
+      ts: new Date().toISOString(),
+    });
+    if (this.state.decisionLog.length > 80) this.state.decisionLog = this.state.decisionLog.slice(-80);
   }
 
-  emitEvent(type, payload) {
-    this.emit('event', { type, payload, ts: nowIso() });
+  getUsageReport() {
+    const tier = getBudgetTierSpec(this.state.projectBrief.budgetTier);
+    const activeRows = Object.values(this.state.agents).map((a) => ({
+      id: a.id,
+      name: a.name,
+      title: a.title,
+      department: a.department,
+      modelTier: a.modelTier,
+      zone: a.zone,
+      archived: false,
+      ...a.usage,
+    }));
+    const archivedRows = this.state.archivedUsage.map((x) => ({
+      id: x.id,
+      name: x.name,
+      title: x.title,
+      department: x.department,
+      reason: x.reason,
+      archived: true,
+      ...x.usage,
+    }));
+    const allRows = [...activeRows, ...archivedRows];
+    const totalTokens = allRows.reduce((s, r) => s + Number(r.totalTokens || 0), 0);
+    const totalUsd = Number(allRows.reduce((s, r) => s + Number(r.estimatedUsd || 0), 0).toFixed(5));
+    const totalCalls = allRows.reduce((s, r) => s + Number(r.calls || 0), 0);
+    const idleCount = Object.values(this.state.agents).filter((a) => a.zone === 'lounge').length;
+    const savedByLowUsage = Math.round(idleCount * 6500 + 25000);
+
+    return {
+      budgetTier: tier.id,
+      budgetLabel: tier.shortLabel,
+      tokenCap: tier.tokenCap,
+      maxSubagents: tier.maxSubagents,
+      totalTokens,
+      totalUsd,
+      totalCalls,
+      capUtilizationPct: Math.min(100, Math.round((totalTokens / tier.tokenCap) * 100)),
+      idleZeroTokenSeats: idleCount,
+      estimatedSavingsVsSwarmTokens: savedByLowUsage,
+      agents: allRows,
+    };
+  }
+
+  getStats() {
+    const seated = Object.values(this.state.agents);
+    const usage = this.getUsageReport();
+    return {
+      seatedCount: seated.length,
+      maxDesks: MAX_DESKS,
+      workingCount: seated.filter((a) => a.status === 'working' || a.status === 'qa').length,
+      warRoomCount: seated.filter((a) => a.zone === 'war_room').length,
+      loungeCount: seated.filter((a) => a.zone === 'lounge').length,
+      totalTasks: this.state.tasks.length,
+      doneTasks: this.state.tasks.filter((t) => t.status === 'done').length,
+      totalTokens: usage.totalTokens,
+      tokenCap: usage.tokenCap,
+      totalUsd: usage.totalUsd,
+      qaStatus: this.state.qaGate?.status || 'pending',
+    };
+  }
+
+  getSnapshot({ includeChats = true } = {}) {
+    const snap = {
+      version: '3.0.0',
+      mode: this.state.mode,
+      projectRoot: this.projectRoot,
+      lighting: this.state.lighting,
+      projectBrief: this.state.projectBrief,
+      departments: DEPARTMENTS,
+      agents: this.state.agents,
+      tasks: this.state.tasks,
+      decisionLog: this.state.decisionLog.slice(-20),
+      activeOptions: this.state.activeOptions,
+      qaGate: this.state.qaGate,
+      stats: this.getStats(),
+      usage: this.getUsageReport(),
+      updatedAt: this.state.updatedAt,
+    };
+    if (includeChats) {
+      snap.chats = this.state.chats;
+      snap.departmentChats = this.state.departmentChats;
+    }
+    return snap;
   }
 }

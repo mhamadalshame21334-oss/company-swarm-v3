@@ -1,6 +1,6 @@
-# Windsurf Rule — Company 3D Swarm Campus (`/company`)
+# Company Single-Office Plugin v3.0.0 (Windsurf Rules)
 
-When the user invokes `/company` or wants a structured multi-department team (Software Dev HQ with shared PM & PO, UI/UX Design Studio, Game Dev Studio, Video Dev Studio):
-1. Follow `skills/company/SKILL.md` and `skills/company/references/roles.md`.
-2. Run the **Smart Grill-Me** interview first (project type, deliverables, scope, budget, leadership) and show an editable staffing plan.
-3. If `company-office` MCP is connected (`./mcp/company-mcp.mjs` or Remote Cloud `/mcp`), call `company_recommend_staffing` and `company_apply_staffing`, then keep statuses synced through `company_update_agent` and `company_sync_plan`.
+- 1 Project = 1 Dedicated Company = 1 First-Person 3D Minecraft-style Voxel Office (`<project>/.company/`).
+- Obey the 5 Low-Usage Swarm Laws (Scout-Once `<=45` lines, 0-spawn default, Brain-vs-Hands pyramid, hard caps `<=15k` / `<=45k` / `<=90k` + 0-token Lounge parking, Wave-3 QA Gate by `@qa_lead` Sam).
+- Workflow: Stage 1 (Scout + 3-Round Deep Interview) -> Stage 2 (7 Researched Blueprints -> `company_setup_project`) -> Stage 3 (Discuss First + 3-Tier Options via `company_present_options` before code edits).
+- Support `@<agent>` sticky 1-on-1 rooms (+ Silent `📝 [PO Maya Sync]`), `@dept:<id>` group chat, `!options`, `!pitch`, `!standup`, `!hire`, `!fire`, `!cost`.

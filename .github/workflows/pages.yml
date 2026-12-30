@@ -1,8 +1,8 @@
-name: Deploy Studio Ghibli 3D Campus to GitHub Pages
+name: Deploy Voxel Single Office (v3.0.0) to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "v3-voxel-office"]
   workflow_dispatch:
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      - name: Upload static campus bundle
+      - name: Upload static voxel office bundle
         uses: actions/upload-pages-artifact@v3
         with:
           path: public

@@ -1,262 +1,466 @@
-// Canonical 6-plot Campus building slots, 4 default department templates, role presets, and model pricing.
+// Single-Office 6-Department, 16-Desk Canonical Roster, Personalities & Budget Tiers (v3.0.0)
 
-export const MODEL_PRICING = {
-  'Gemini 4 Neon': { input: 2.5, output: 10.0, cacheRead: 0.35 },
-  'Gemini 4 Carbon': { input: 1.75, output: 7.0, cacheRead: 0.25 },
-  'Gemini 4 Hydrogen': { input: 0.3, output: 1.2, cacheRead: 0.05 },
-  'Gemini 4 Helium': { input: 0.15, output: 0.6, cacheRead: 0.03 },
-};
+export const MAX_DESKS = 16;
 
-export function estimateCostUsd(modelName, usage = {}) {
-  const tier = MODEL_PRICING[modelName] || MODEL_PRICING['Gemini 4 Hydrogen'];
-  const inCost = ((usage.inputTokens || 0) / 1_000_000) * tier.input;
-  const outCost = ((usage.outputTokens || 0) / 1_000_000) * tier.output;
-  const cacheCost = ((usage.cacheReadTokens || 0) / 1_000_000) * tier.cacheRead;
-  return Number((inCost + outCost + cacheCost).toFixed(5));
-}
-
-// 6 Architectural plots arranged in a 3x2 sunlit cobblestone plaza.
-// Boulevard runs along z = 8.2 with two vertical cobblestone avenues at x = -11.5 and x = 11.5.
-export const BUILDING_SLOTS = [
-  { index: 0, originX: -23, originZ: -1.5, width: 19, depth: 14, doorSide: 'south' },
-  { index: 1, originX: 0, originZ: -1.5, width: 18, depth: 14, doorSide: 'south' },
-  { index: 2, originX: 23, originZ: -1.5, width: 18, depth: 14, doorSide: 'south' },
-  { index: 3, originX: -23, originZ: 17.5, width: 18, depth: 14, doorSide: 'north' },
-  { index: 4, originX: 0, originZ: 17.5, width: 18, depth: 14, doorSide: 'north' },
-  { index: 5, originX: 23, originZ: 17.5, width: 18, depth: 14, doorSide: 'north' },
-];
-
-// Local desk slot coordinates relative to a building's (originX, originZ)
-export const BUILDING_LOCAL_DESKS = [
-  { x: -5.5, z: -1.4, rotY: Math.PI },
-  { x: -1.9, z: -1.4, rotY: Math.PI },
-  { x: 1.9, z: -1.4, rotY: Math.PI },
-  { x: 5.5, z: -1.4, rotY: Math.PI },
-  { x: -5.5, z: 2.3, rotY: Math.PI },
-  { x: -1.9, z: 2.3, rotY: Math.PI },
-  { x: 1.9, z: 2.3, rotY: Math.PI },
-  { x: 5.5, z: 2.3, rotY: Math.PI },
-  { x: -5.5, z: 4.8, rotY: Math.PI },
-  { x: -1.9, z: 4.8, rotY: Math.PI },
-  { x: 1.9, z: 4.8, rotY: Math.PI },
-  { x: 5.5, z: 4.8, rotY: Math.PI },
-];
-
-export const HQ_WAR_ROOM_LOCAL = [
-  { x: -7.0, z: -4.6, rotY: 0.3 },
-  { x: -5.2, z: -4.6, rotY: 0 },
-  { x: -3.4, z: -4.6, rotY: -0.3 },
-  { x: -7.0, z: -2.7, rotY: 2.8 },
-  { x: -5.2, z: -2.7, rotY: Math.PI },
-  { x: -3.4, z: -2.7, rotY: -2.8 },
-];
-
-export const HQ_LOUNGE_LOCAL = [
-  { x: -7.0, z: 3.9, rotY: 0.5 },
-  { x: -5.2, z: 4.7, rotY: -0.3 },
-  { x: -3.8, z: 3.6, rotY: 1.1 },
-  { x: -6.3, z: 5.1, rotY: -2.3 },
-  { x: -7.6, z: 4.8, rotY: 0.9 },
-  { x: -3.1, z: 5.0, rotY: -1.4 },
-];
-
-export function worldSlotCoords(plot, local) {
-  return { x: plot.originX + local.x, z: plot.originZ + local.z, rotY: local.rotY ?? Math.PI };
-}
-
-export function buildingZoneTargets(plot) {
-  return {
-    war_room: HQ_WAR_ROOM_LOCAL.map((pt) => worldSlotCoords(plot, pt)),
-    lounge: HQ_LOUNGE_LOCAL.map((pt) => worldSlotCoords(plot, pt)),
-  };
-}
-
-export const COMPANY_TEMPLATES = {
-  product_hq: {
-    id: 'product_hq',
-    label: 'Software Development HQ',
-    archStyle: 'loft_hq',
-    referenceArt: '/assets/reference/01_company_office_cutaway.jpg',
-    defaultPurpose: 'Shared PM & PO coordination, architecture, full-stack engineering & QA',
-    palette: { wall: '#d1c9ab', roof: '#875a3d', trim: '#563e30', accent: '#a67c56', floor: 'cedar' },
-    starterTeam: [],
+export const DEPARTMENTS = {
+  leadership: {
+    id: 'leadership',
+    name: 'Leadership & Strategy',
+    shortName: 'Leadership',
+    icon: '🧭',
+    accent: '#d97706',
+    rugColor: '#e8c488',
+    rugTrim: '#b47832',
+    description: 'PM, PO, Architect & Red-Team Skeptic aligning scope, contracts, and decisions.',
+    seatIds: ['pm', 'po', 'architect', 'critic'],
   },
-  ui_ux_agency: {
-    id: 'ui_ux_agency',
-    label: 'UI/UX Design Studio',
-    archStyle: 'bakery_cafe',
-    referenceArt: '/assets/reference/02_seaside_bakery_cafe.jpg',
-    defaultPurpose: 'Design systems, brand identity, wireframes & interactive prototypes',
-    palette: { wall: '#d1c9ab', roof: '#875a3d', trim: '#754d37', accent: '#835b3f', floor: 'terracotta' },
-    starterTeam: [
-      { id: 'designer', name: 'Sora', title: 'UI/UX Lead', rolePreset: 'designer', department: 'UI/UX', llmModel: 'Gemini 4 Neon', activity: 'Defining design system tokens & layouts' },
-      { id: 'kiki', name: 'Kiki', title: 'Brand & Visual Designer', rolePreset: 'agency-creative', department: 'UI/UX', llmModel: 'Gemini 4 Neon', activity: 'Directing brand palette & art direction' },
-      { id: 'chihiro', name: 'Chihiro', title: 'Motion & Prototype Designer', rolePreset: 'specialist', department: 'UI/UX', llmModel: 'Gemini 4 Hydrogen', activity: 'Choreographing micro-interaction transitions' },
-    ],
+  ui_ux: {
+    id: 'ui_ux',
+    name: 'UI/UX Design',
+    shortName: 'UI/UX',
+    icon: '🎨',
+    accent: '#db2777',
+    rugColor: '#eab4cc',
+    rugTrim: '#b85c87',
+    description: 'UX research, interface craft, and reusable design systems.',
+    seatIds: ['ux_researcher', 'ui_designer', 'design_sys'],
   },
-  game_dev_studio: {
-    id: 'game_dev_studio',
-    label: 'Game Development Studio',
-    archStyle: 'greenhouse',
-    referenceArt: '/assets/reference/03_treetop_greenhouse.jpg',
-    defaultPurpose: 'Game mechanics, playable gameplay programming & 3D level art',
-    palette: { wall: '#d4d7c0', roof: '#596946', trim: '#4e4332', accent: '#7c9e82', floor: 'cedar' },
-    starterTeam: [
-      { id: 'game-designer', name: 'Haku', title: 'Game Designer', rolePreset: 'game-designer', department: 'Game Dev', llmModel: 'Gemini 4 Neon', activity: 'Balancing core loop, pacing & progression' },
-      { id: 'gameplay-dev', name: 'Pazu', title: 'Gameplay Programmer', rolePreset: 'gameplay-dev', department: 'Game Dev', llmModel: 'Gemini 4 Carbon', activity: 'Coding player physics, controls & state machine' },
-      { id: 'game-artist', name: 'Mei', title: '3D & Level Artist', rolePreset: 'game-artist', department: 'Game Dev', llmModel: 'Gemini 4 Hydrogen', activity: 'Sculpting stylized props, shaders & levels' },
-    ],
+  software: {
+    id: 'software',
+    name: 'Software Engineering',
+    shortName: 'Software',
+    icon: '⌨️',
+    accent: '#2563eb',
+    rugColor: '#a8cbf2',
+    rugTrim: '#4f80be',
+    description: 'Frontend, backend, and AI/ML engineers shipping disjoint file slices.',
+    seatIds: ['fe_dev', 'be_dev', 'ai_eng'],
   },
-  video_dev_studio: {
-    id: 'video_dev_studio',
-    label: 'Video Development Studio',
-    archStyle: 'train_station',
-    referenceArt: '/assets/reference/04_mountain_train_station_sunset.jpg',
-    defaultPurpose: 'Storyboarding, motion/VFX editing, trailers & audio post-production',
-    palette: { wall: '#d1c9ab', roof: '#563e30', trim: '#44352b', accent: '#d48224', floor: 'cedar' },
-    starterTeam: [
-      { id: 'video-director', name: 'Howl', title: 'Video Director & Scriptwriter', rolePreset: 'video-director', department: 'Video Dev', llmModel: 'Gemini 4 Neon', activity: 'Drafting shot list, script & trailer pacing' },
-      { id: 'vfx-editor', name: 'Sophie', title: 'Motion & VFX Editor', rolePreset: 'vfx-editor', department: 'Video Dev', llmModel: 'Gemini 4 Hydrogen', activity: 'Cutting timeline sequences, titles & color grade' },
-      { id: 'sound-producer', name: 'Fio', title: 'Sound & Post Producer', rolePreset: 'sound-producer', department: 'Video Dev', llmModel: 'Gemini 4 Hydrogen', activity: 'Mixing voiceover, foley SFX & music stems' },
-    ],
+  game_dev: {
+    id: 'game_dev',
+    name: 'Game Development',
+    shortName: 'Game Dev',
+    icon: '🎮',
+    accent: '#7c3aed',
+    rugColor: '#cab6f2',
+    rugTrim: '#7e5cc4',
+    description: 'Core game loops, gameplay systems, shaders, and technical art.',
+    seatIds: ['game_designer', 'gameplay_prog', 'tech_artist'],
   },
-  security_firm: {
-    id: 'security_firm',
-    label: 'Security Observatory & QA Firm',
-    archStyle: 'observatory',
-    referenceArt: '/assets/reference/05_hilltop_library_observatory_twilight.jpg',
-    defaultPurpose: 'Independent security reviews, threat modeling & compliance audits',
-    palette: { wall: '#d1c9ab', roof: '#4e4332', trim: '#44352b', accent: '#7eb7c9', floor: 'tile' },
-    starterTeam: [
-      { name: 'Ashitaka', title: 'Security Auditor', rolePreset: 'qa-verifier', department: 'Verification', llmModel: 'Gemini 4 Carbon', activity: 'Auditing auth flows & input validation' },
-      { name: 'San', title: 'Penetration Tester', rolePreset: 'specialist', department: 'Verification', llmModel: 'Gemini 4 Neon', activity: 'Scanning endpoints for edge-case exposures' },
-    ],
+  video_prod: {
+    id: 'video_prod',
+    name: 'Video & Motion',
+    shortName: 'Video',
+    icon: '🎬',
+    accent: '#ea580c',
+    rugColor: '#f2be9d',
+    rugTrim: '#c97442',
+    description: 'Storyboards, direction, motion graphics, and VFX edits.',
+    seatIds: ['director', 'motion_editor'],
   },
-  marketing_studio: {
-    id: 'marketing_studio',
-    label: 'Growth Cottage Studio',
-    archStyle: 'studio_cottage',
-    referenceArt: '/assets/reference/08_studio_cottage_exterior.jpg',
-    defaultPurpose: 'Campaign storytelling, launch copy & conversion experiments',
-    palette: { wall: '#f6f0df', roof: '#875a3d', trim: '#563e30', accent: '#835b3f', floor: 'cedar' },
-    starterTeam: [
-      { name: 'Lin', title: 'Growth Strategist', rolePreset: 'pm', department: 'Leadership', llmModel: 'Gemini 4 Neon', activity: 'Drafting launch positioning & landing hook' },
-      { name: 'Nausicaa', title: 'Brand Copywriter', rolePreset: 'agency-creative', department: 'Studio', llmModel: 'Gemini 4 Hydrogen', activity: 'Writing release story & onboarding copy' },
-    ],
-  },
-  ai_research_lab: {
-    id: 'ai_research_lab',
-    label: 'AI Greenhouse & Research Lab',
-    archStyle: 'greenhouse',
-    referenceArt: '/assets/reference/03_treetop_greenhouse.jpg',
-    defaultPurpose: 'Prompt evaluations, benchmarks & experimental agent workflows',
-    palette: { wall: '#d4d7c0', roof: '#596946', trim: '#4e4332', accent: '#7c9e82', floor: 'cedar' },
-    starterTeam: [
-      { name: 'Yubaba', title: 'Eval Scientist', rolePreset: 'architect', department: 'Leadership', llmModel: 'Gemini 4 Carbon', activity: 'Benchmarking agent accuracy & latency' },
-      { name: 'Sheeta', title: 'Research Engineer', rolePreset: 'specialist', department: 'Engineering', llmModel: 'Gemini 4 Neon', activity: 'Curating golden evaluation datasets' },
-    ],
-  },
-  devops_ops: {
-    id: 'devops_ops',
-    label: 'Mountain Rail DevOps Station',
-    archStyle: 'train_station',
-    referenceArt: '/assets/reference/04_mountain_train_station_sunset.jpg',
-    defaultPurpose: 'Deployments, observability, CI/CD pipelines & uptime SLA',
-    palette: { wall: '#d1c9ab', roof: '#563e30', trim: '#44352b', accent: '#596946', floor: 'cedar' },
-    starterTeam: [
-      { name: 'Marco', title: 'SRE Lead', rolePreset: 'backend-dev', department: 'Engineering', llmModel: 'Gemini 4 Carbon', activity: 'Checking Cloud & container readiness' },
-      { name: 'Curtis', title: 'Release Engineer', rolePreset: 'worker', department: 'Engineering', llmModel: 'Gemini 4 Hydrogen', activity: 'Automating build & smoke checks' },
-    ],
-  },
-  custom: {
-    id: 'custom',
-    label: 'Custom Cottage Company',
-    archStyle: 'studio_cottage',
-    referenceArt: '/assets/reference/08_studio_cottage_exterior.jpg',
-    defaultPurpose: 'Custom specialized department or third-party partner studio',
-    palette: { wall: '#f6f0df', roof: '#875a3d', trim: '#563e30', accent: '#a67c56', floor: 'cedar' },
-    starterTeam: [
-      { name: 'Arrietty', title: 'Partner Lead', rolePreset: 'agency-creative', department: 'Leadership', llmModel: 'Gemini 4 Neon', activity: 'Setting up custom partner workflow' },
-    ],
+  qa_ops: {
+    id: 'qa_ops',
+    name: 'QA & Coffee Lounge',
+    shortName: 'QA & Lounge',
+    icon: '🧪',
+    accent: '#059669',
+    rugColor: '#a7dfca',
+    rugTrim: '#449975',
+    description: 'Independent Wave-3 QA gate plus 0-token idle Coffee Lounge.',
+    seatIds: ['qa_lead'],
   },
 };
 
-export const HIRE_ROLE_PRESETS = {
-  pm: { label: 'Product Manager', department: 'Leadership', model: '/assets/models/pm.glb', portrait: '/assets/portraits/pm.png', accent: '#d98a2b', screenType: 'prd', defaultModel: 'Gemini 4 Neon' },
-  po: { label: 'Product Owner', department: 'Leadership', model: '/assets/models/po.glb', portrait: '/assets/portraits/po.png', accent: '#448660', screenType: 'prd', defaultModel: 'Gemini 4 Neon' },
-  architect: { label: 'Tech Lead / Architect', department: 'Leadership', model: '/assets/models/architect.glb', portrait: '/assets/portraits/architect.png', accent: '#48b2c4', screenType: 'code', defaultModel: 'Gemini 4 Carbon' },
-  designer: { label: 'UI/UX Designer', department: 'UI/UX', model: '/assets/models/designer.glb', portrait: '/assets/portraits/designer.png', accent: '#ce624c', screenType: 'design', defaultModel: 'Gemini 4 Neon' },
-  'frontend-dev': { label: 'Frontend Developer', department: 'Software Dev', model: '/assets/models/frontend-dev.glb', portrait: '/assets/portraits/frontend-dev.png', accent: '#3a8a8e', screenType: 'diff', defaultModel: 'Gemini 4 Hydrogen' },
-  'backend-dev': { label: 'Backend Developer', department: 'Software Dev', model: '/assets/models/backend-dev.glb', portrait: '/assets/portraits/backend-dev.png', accent: '#4a688e', screenType: 'code', defaultModel: 'Gemini 4 Carbon' },
-  worker: { label: 'General Worker', department: 'Software Dev', model: '/assets/models/worker.glb', portrait: '/assets/portraits/worker.png', accent: '#888e4a', screenType: 'terminal', defaultModel: 'Gemini 4 Hydrogen' },
-  'qa-verifier': { label: 'QA Verifier', department: 'Verification', model: '/assets/models/qa-verifier.glb', portrait: '/assets/portraits/qa-verifier.png', accent: '#3ea86c', screenType: 'qa', defaultModel: 'Gemini 4 Neon' },
-  'overflow-dev': { label: 'Swarm Developer', department: 'Software Dev', model: '/assets/models/overflow-dev.glb', portrait: '/assets/portraits/overflow-dev.png', accent: '#4e92ba', screenType: 'code', defaultModel: 'Gemini 4 Hydrogen' },
-  'agency-creative': { label: 'Brand & Visual Designer', department: 'UI/UX', model: '/assets/models/agency-creative.glb', portrait: '/assets/portraits/agency-creative.png', accent: '#6c926c', screenType: 'design', defaultModel: 'Gemini 4 Neon' },
-  specialist: { label: 'Custom Specialist', department: 'Studio', model: '/assets/models/specialist.glb', portrait: '/assets/portraits/specialist.png', accent: '#e0a84a', screenType: 'code', defaultModel: 'Gemini 4 Helium' },
-  'game-designer': { label: 'Game Designer', department: 'Game Dev', model: '/assets/models/overflow-dev.glb', portrait: '/assets/portraits/overflow-dev.png', accent: '#4e92ba', screenType: 'design', defaultModel: 'Gemini 4 Neon' },
-  'gameplay-dev': { label: 'Gameplay Programmer', department: 'Game Dev', model: '/assets/models/worker.glb', portrait: '/assets/portraits/worker.png', accent: '#596946', screenType: 'code', defaultModel: 'Gemini 4 Carbon' },
-  'game-artist': { label: '3D & Level Artist', department: 'Game Dev', model: '/assets/models/designer.glb', portrait: '/assets/portraits/designer.png', accent: '#ce624c', screenType: 'design', defaultModel: 'Gemini 4 Hydrogen' },
-  'video-director': { label: 'Video Director & Scriptwriter', department: 'Video Dev', model: '/assets/models/pm.glb', portrait: '/assets/portraits/pm.png', accent: '#d98a2b', screenType: 'prd', defaultModel: 'Gemini 4 Neon' },
-  'vfx-editor': { label: 'Motion & VFX Editor', department: 'Video Dev', model: '/assets/models/specialist.glb', portrait: '/assets/portraits/specialist.png', accent: '#e0a84a', screenType: 'diff', defaultModel: 'Gemini 4 Hydrogen' },
-  'sound-producer': { label: 'Sound & Post Producer', department: 'Video Dev', model: '/assets/models/po.glb', portrait: '/assets/portraits/po.png', accent: '#448660', screenType: 'terminal', defaultModel: 'Gemini 4 Hydrogen' },
+export const PERSONALITIES = {
+  'Cozy Mentor': {
+    id: 'Cozy Mentor',
+    badge: '☕ Cozy Mentor',
+    style: 'Warm, calm, encouraging, explains trade-offs clearly without jargon.',
+    opener: 'Let us take this one crisp step at a time:',
+  },
+  'Blunt Critic': {
+    id: 'Blunt Critic',
+    badge: '🔥 Blunt Critic',
+    style: 'Direct, sharp, red-teams hidden assumptions, scope creep, and brittle plans.',
+    opener: 'Hold on — stress-testing the weak spots first:',
+  },
+  'Socratic Challenger': {
+    id: 'Socratic Challenger',
+    badge: '🔍 Socratic Challenger',
+    style: 'Asks piercing clarifying questions that expose edge cases before code is written.',
+    opener: 'Before we lock that in, check this key question:',
+  },
+  'Pragmatic Builder': {
+    id: 'Pragmatic Builder',
+    badge: '🛠️ Pragmatic Builder',
+    style: 'Ship-focused, concrete file paths, minimal moving parts, zero fluff.',
+    opener: 'Shortest reliable path to ship this:',
+  },
 };
 
-// Core 6 agents inside Software Development HQ (Plot 0), including shared PM & PO
-const HQ_PLOT = BUILDING_SLOTS[0];
-export const CORE_ROLES = [
-  { id: 'pm', name: 'Elena', title: 'Product Manager', department: 'Leadership', rolePreset: 'pm', companyId: 'main-hq', deskLocal: { x: -6.2, z: 0.7, rotY: Math.PI }, defaultModel: 'Gemini 4 Neon', voiceTone: 'warm, strategic, outcome-focused', defaultActivity: 'Coordinating shared roadmap across all 4 departments' },
-  { id: 'po', name: 'Maya', title: 'Product Owner', department: 'Leadership', rolePreset: 'po', companyId: 'main-hq', deskLocal: { x: -2.8, z: 0.7, rotY: Math.PI }, defaultModel: 'Gemini 4 Neon', voiceTone: 'organized, agile-minded, checklist-driven', defaultActivity: 'Grooming Sprint stories across Software, UI/UX, Game & Video' },
-  { id: 'architect', name: 'Marcus', title: 'Tech Lead / Architect', department: 'Leadership', rolePreset: 'architect', companyId: 'main-hq', deskLocal: { x: 0.8, z: -0.9, rotY: Math.PI }, defaultModel: 'Gemini 4 Carbon', voiceTone: 'calm, analytical, systems-first', defaultActivity: 'Designing 12-tool MCP & cross-platform adapter architecture' },
-  { id: 'frontend-dev', name: 'Leo', title: 'Frontend Developer', department: 'Software Dev', rolePreset: 'frontend-dev', companyId: 'main-hq', deskLocal: { x: 4.4, z: -0.9, rotY: Math.PI }, defaultModel: 'Gemini 4 Hydrogen', voiceTone: 'energetic, pragmatic, detail-sharp', defaultActivity: 'Building 6-plot Ghibli campus, Smart Staffer & Team Manager' },
-  { id: 'backend-dev', name: 'Devon', title: 'Backend Developer', department: 'Software Dev', rolePreset: 'backend-dev', companyId: 'main-hq', deskLocal: { x: 4.4, z: 2.6, rotY: Math.PI }, defaultModel: 'Gemini 4 Carbon', voiceTone: 'steady, direct, reliability-focused', defaultActivity: 'Shipping Streamable HTTP + SSE Remote MCP with Bearer auth' },
-  { id: 'qa-verifier', name: 'Nora', title: 'QA Verifier', department: 'Verification', rolePreset: 'qa-verifier', companyId: 'main-hq', deskLocal: { x: 6.8, z: -2.8, rotY: Math.PI }, defaultModel: 'Gemini 4 Neon', voiceTone: 'rigorous, fair, evidence-driven', defaultActivity: 'Auditing all 4 departments, Remote MCP & .zip release bundles' },
-].map((r) => {
-  const preset = HIRE_ROLE_PRESETS[r.rolePreset];
-  const desk = worldSlotCoords(HQ_PLOT, r.deskLocal);
-  return {
-    ...r,
-    accent: preset.accent,
-    model: preset.model,
-    portrait: preset.portrait,
-    screenType: preset.screenType,
-    desk,
-    chair: { x: desk.x, z: desk.z + 0.72, rotY: Math.PI },
-    standoff: { x: desk.x, z: desk.z + 1.4 },
-  };
-});
+export const BUDGET_TIERS = {
+  best_usage: {
+    id: 'best_usage',
+    label: '⚡ Option A: Best Usage',
+    shortLabel: '⚡ Best Usage',
+    tokenCap: 15000,
+    maxSubagents: 0,
+    maxBuilders: 0,
+    maxQa: 0,
+    recommended: false,
+    summary: 'In-context only (0 subagent spawns). Lowest token burn for 1-2 file edits, specs, and tight MVPs.',
+    estTime: 'Fastest setup / sequential build',
+    modelMix: 'In-context single thread + zero-token scout',
+  },
+  balanced_mid: {
+    id: 'balanced_mid',
+    label: '⚖️ Option B: Balanced Mid (Recommended)',
+    shortLabel: '⚖️ Balanced Mid',
+    tokenCap: 45000,
+    maxSubagents: 3,
+    maxBuilders: 2,
+    maxQa: 1,
+    recommended: true,
+    summary: 'Brain-vs-Hands pyramid: Tier 1 contract + Calcifer pre-mortem, up to 2 disjoint builders + 1 independent QA gate.',
+    estTime: '~2x faster than sequential',
+    modelMix: 'Tier 1 Brain (<=55 lines) + 2x Tier 2 Builders + Tier 3 QA',
+  },
+  best_time: {
+    id: 'best_time',
+    label: '🚀 Option C: Best Time',
+    shortLabel: '🚀 Best Time',
+    tokenCap: 90000,
+    maxSubagents: 5,
+    maxBuilders: 4,
+    maxQa: 1,
+    recommended: false,
+    summary: 'Max safe concurrency for multi-layer features: up to 4 strictly disjoint file-glob builders + 1 independent QA gate.',
+    estTime: '~3.5x faster wall-clock delivery',
+    modelMix: 'Tier 1 Brain + 4x Tier 2 Builders + Tier 3 QA',
+  },
+};
 
-export const CORE_ROLE_MAP = new Map(CORE_ROLES.map((r) => [r.id, r]));
+export const ROLES = {
+  pm: {
+    id: 'pm',
+    name: 'Nadia',
+    title: 'Project Manager',
+    department: 'leadership',
+    deskIndex: 0,
+    modelTier: 'Tier 1 (Brain)',
+    llmModel: 'pro / Sonnet',
+    defaultPersonality: 'Cozy Mentor',
+    defaultBubble: '💬',
+    defaultActivity: 'Aligning sprint milestones & CEO approval gates',
+    palette: { hair: '#3b261d', skin: '#f2c7a5', shirt: '#d97706', accent: '#fef3c7', pants: '#374151' },
+    portrait: './assets/portraits/pm.png',
+    specialty: 'Milestones, risk tracking, wave pacing, and CEO checkpoints.',
+  },
+  po: {
+    id: 'po',
+    name: 'Maya',
+    title: 'Product Owner',
+    department: 'leadership',
+    deskIndex: 1,
+    modelTier: 'Tier 1 (Brain)',
+    llmModel: 'pro / Sonnet',
+    defaultPersonality: 'Socratic Challenger',
+    defaultBubble: '💬',
+    defaultActivity: 'Guarding scope, non-goals & binary acceptance criteria',
+    palette: { hair: '#2c1f30', skin: '#f4ccb0', shirt: '#c2410c', accent: '#ffedd5', pants: '#27272a' },
+    portrait: './assets/portraits/po.png',
+    specialty: 'User value, PRD clarity, Silent PO Sync, and binary DoD checklists.',
+  },
+  architect: {
+    id: 'architect',
+    name: 'Victor',
+    title: 'System Architect',
+    department: 'leadership',
+    deskIndex: 2,
+    modelTier: 'Tier 1 (Brain)',
+    llmModel: 'pro / Opus',
+    defaultPersonality: 'Pragmatic Builder',
+    defaultBubble: '⌨️',
+    defaultActivity: 'Writing <=40-line interface contract & disjoint fileGlobs',
+    palette: { hair: '#475569', skin: '#eed0b8', shirt: '#1d4ed8', accent: '#dbeafe', pants: '#1e293b' },
+    portrait: './assets/portraits/architect.png',
+    specialty: 'Compact <=40-line architecture contracts, APIs, and disjoint file ownership.',
+  },
+  critic: {
+    id: 'critic',
+    name: 'Calcifer',
+    title: 'Red-Team Skeptic',
+    department: 'leadership',
+    deskIndex: 3,
+    modelTier: 'Tier 1 (Brain)',
+    llmModel: 'pro / Opus',
+    defaultPersonality: 'Blunt Critic',
+    defaultBubble: '🔥',
+    defaultActivity: 'Stress-testing assumptions & hunting silent failure modes',
+    palette: { hair: '#ea580c', skin: '#fde68a', shirt: '#b91c1c', accent: '#fbbf24', pants: '#450a0a' },
+    portrait: './assets/portraits/specialist.png',
+    specialty: 'Mandatory <=15-line pre-mortem critique, over-engineering checks, and edge-case attacks.',
+  },
+  ux_researcher: {
+    id: 'ux_researcher',
+    name: 'Sana',
+    title: 'UX Researcher',
+    department: 'ui_ux',
+    deskIndex: 4,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Socratic Challenger',
+    defaultBubble: '🎨',
+    defaultActivity: 'Mapping user journeys, pain points & onboarding friction',
+    palette: { hair: '#231f20', skin: '#e6b89c', shirt: '#be185d', accent: '#fce7f3', pants: '#334155' },
+    portrait: './assets/portraits/agency-creative.png',
+    specialty: 'User personas, flow audits, usability heuristics, and accessibility.',
+  },
+  ui_designer: {
+    id: 'ui_designer',
+    name: 'Leo',
+    title: 'UI Designer',
+    department: 'ui_ux',
+    deskIndex: 5,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Cozy Mentor',
+    defaultBubble: '🎨',
+    defaultActivity: 'Crafting warm typography, layout hierarchy & micro-states',
+    palette: { hair: '#92400e', skin: '#f6d5b8', shirt: '#ec4899', accent: '#fdf2f8', pants: '#1f2937' },
+    portrait: './assets/portraits/designer.png',
+    specialty: 'Visual craft, responsive screens, color palettes, and pixel/UI polish.',
+  },
+  design_sys: {
+    id: 'design_sys',
+    name: 'Iris',
+    title: 'Design Systems Lead',
+    department: 'ui_ux',
+    deskIndex: 6,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Pragmatic Builder',
+    defaultBubble: '🎨',
+    defaultActivity: 'Locking CSS tokens, component states & contrast ratios',
+    palette: { hair: '#4c1d95', skin: '#f1c7a8', shirt: '#9333ea', accent: '#f3e8ff', pants: '#312e81' },
+    portrait: './assets/portraits/designer.png',
+    specialty: 'Design tokens, reusable primitives, theme variables, and WCAG contrast.',
+  },
+  fe_dev: {
+    id: 'fe_dev',
+    name: 'Tariq',
+    title: 'Frontend Engineer',
+    department: 'software',
+    deskIndex: 7,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Pragmatic Builder',
+    defaultBubble: '⌨️',
+    defaultActivity: 'Shipping responsive UI components & crisp client state',
+    palette: { hair: '#1e1b18', skin: '#d9a47e', shirt: '#2563eb', accent: '#bfdbfe', pants: '#1e293b' },
+    portrait: './assets/portraits/frontend-dev.png',
+    specialty: 'Three.js voxel / HTML / React / CSS implementation, accessibility, and zero-error client flows.',
+  },
+  be_dev: {
+    id: 'be_dev',
+    name: 'Elena',
+    title: 'Backend Engineer',
+    department: 'software',
+    deskIndex: 8,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Pragmatic Builder',
+    defaultBubble: '⌨️',
+    defaultActivity: 'Building REST/MCP endpoints, persistence & schema guards',
+    palette: { hair: '#5c3a21', skin: '#f3ceb1', shirt: '#0284c7', accent: '#e0f2fe', pants: '#0f172a' },
+    portrait: './assets/portraits/backend-dev.png',
+    specialty: 'Node/Python APIs, local persistence, auth guards, and clean error handling.',
+  },
+  ai_eng: {
+    id: 'ai_eng',
+    name: 'Karim',
+    title: 'AI / ML Engineer',
+    department: 'software',
+    deskIndex: 9,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Socratic Challenger',
+    defaultBubble: '⌨️',
+    defaultActivity: 'Tuning prompts, evals, retrieval pipelines & token budgets',
+    palette: { hair: '#111827', skin: '#d8a57d', shirt: '#0d9488', accent: '#ccfbf1', pants: '#1f2937' },
+    portrait: './assets/portraits/overflow-dev.png',
+    specialty: 'Prompt engineering, model routing, structured outputs, and eval harnesses.',
+  },
+  game_designer: {
+    id: 'game_designer',
+    name: 'Sora',
+    title: 'Game Designer',
+    department: 'game_dev',
+    deskIndex: 10,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Cozy Mentor',
+    defaultBubble: '🎨',
+    defaultActivity: 'Balancing core loop, pacing curves & player feedback',
+    palette: { hair: '#1e3a8a', skin: '#f5d0b5', shirt: '#7c3aed', accent: '#ede9fe', pants: '#1e1b4b' },
+    portrait: './assets/portraits/agency-creative.png',
+    specialty: 'Game feel, progression loops, level pacing, and economy balancing.',
+  },
+  gameplay_prog: {
+    id: 'gameplay_prog',
+    name: 'Jin',
+    title: 'Gameplay Programmer',
+    department: 'game_dev',
+    deskIndex: 11,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Pragmatic Builder',
+    defaultBubble: '⌨️',
+    defaultActivity: 'Coding controls, collision physics & 30/60 FPS loops',
+    palette: { hair: '#18181b', skin: '#efc8ab', shirt: '#4f46e5', accent: '#e0e7ff', pants: '#1e293b' },
+    portrait: './assets/portraits/worker.png',
+    specialty: 'Input handling, voxel/game loop architecture, AI behaviors, and collision.',
+  },
+  tech_artist: {
+    id: 'tech_artist',
+    name: 'Mei',
+    title: 'Technical Artist',
+    department: 'game_dev',
+    deskIndex: 12,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Cozy Mentor',
+    defaultBubble: '🎨',
+    defaultActivity: 'Polishing 16x16 pixel blocks, voxel rigs & cozy lighting',
+    palette: { hair: '#3f2021', skin: '#f4d2b8', shirt: '#a855f7', accent: '#fae8ff', pants: '#3b0764' },
+    portrait: './assets/portraits/designer.png',
+    specialty: 'Voxel/pixel art pipelines, shaders, animation timing, and frame-budget optimization.',
+  },
+  director: {
+    id: 'director',
+    name: 'Rami',
+    title: 'Video Director',
+    department: 'video_prod',
+    deskIndex: 13,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Cozy Mentor',
+    defaultBubble: '🎨',
+    defaultActivity: 'Writing hooks, shot lists & narrative pacing beats',
+    palette: { hair: '#292524', skin: '#dba983', shirt: '#ea580c', accent: '#ffedd5', pants: '#1c1917' },
+    portrait: './assets/portraits/agency-creative.png',
+    specialty: 'Scripts, storyboards, visual hooks, and pacing for demos & trailers.',
+  },
+  motion_editor: {
+    id: 'motion_editor',
+    name: 'Yuna',
+    title: 'Motion & VFX Editor',
+    department: 'video_prod',
+    deskIndex: 14,
+    modelTier: 'Tier 2 (Hands)',
+    llmModel: 'Carbon / Sonnet / flash',
+    defaultPersonality: 'Pragmatic Builder',
+    defaultBubble: '🎨',
+    defaultActivity: 'Cutting kinetic captions, transitions & sound sync',
+    palette: { hair: '#171717', skin: '#f6d5be', shirt: '#f97316', accent: '#fef3c7', pants: '#27272a' },
+    portrait: './assets/portraits/specialist.png',
+    specialty: 'Motion graphics, timeline edits, Remotion/FFmpeg scenes, and audio polish.',
+  },
+  qa_lead: {
+    id: 'qa_lead',
+    name: 'Sam',
+    title: 'QA Lead & Verifier',
+    department: 'qa_ops',
+    deskIndex: 15,
+    modelTier: 'Tier 3 / Gate',
+    llmModel: 'flash / Hydrogen / QA Gate',
+    defaultPersonality: 'Blunt Critic',
+    defaultBubble: '🧪',
+    defaultActivity: 'Running real tests & auditing Maya binary DoD checklist',
+    palette: { hair: '#451a03', skin: '#e8bc9a', shirt: '#059669', accent: '#d1fae5', pants: '#064e3b' },
+    portrait: './assets/portraits/qa-verifier.png',
+    specialty: 'Independent Wave-3 QA gate, real build/test execution, and console/regression audits.',
+  },
+};
+
+export const ROLE_ORDER = Object.keys(ROLES);
+
+const ROLE_ALIASES = {
+  'frontend-dev': 'fe_dev',
+  frontend: 'fe_dev',
+  fe: 'fe_dev',
+  'backend-dev': 'be_dev',
+  backend: 'be_dev',
+  be: 'be_dev',
+  'qa-verifier': 'qa_lead',
+  qa: 'qa_lead',
+  verifier: 'qa_lead',
+  designer: 'ui_designer',
+  ux: 'ux_researcher',
+  'design-system': 'design_sys',
+  'game-designer': 'game_designer',
+  'gameplay-dev': 'gameplay_prog',
+  'game-artist': 'tech_artist',
+  'video-director': 'director',
+  'vfx-editor': 'motion_editor',
+  calcifer: 'critic',
+  maya: 'po',
+  nadia: 'pm',
+  victor: 'architect',
+  sam: 'qa_lead',
+  tariq: 'fe_dev',
+  elena: 'be_dev',
+  karim: 'ai_eng',
+  sana: 'ux_researcher',
+  leo: 'ui_designer',
+  iris: 'design_sys',
+  sora: 'game_designer',
+  jin: 'gameplay_prog',
+  mei: 'tech_artist',
+  rami: 'director',
+  yuna: 'motion_editor',
+};
 
 export function normalizeRoleId(raw = '') {
-  const s = String(raw).trim().toLowerCase().replace(/^@/, '');
-  if (!s) return 'worker';
-  if (CORE_ROLE_MAP.has(s)) return s;
-  if (HIRE_ROLE_PRESETS[s]) return s;
-  if (/(product.?manager|\bpm\b)/.test(s)) return 'pm';
-  if (/(product.?owner|\bpo\b)/.test(s)) return 'po';
-  if (/(architect|tech.?lead)/.test(s)) return 'architect';
-  if (/(game.?design)/.test(s)) return 'game-designer';
-  if (/(gameplay|game.?dev|unity|godot|unreal)/.test(s)) return 'gameplay-dev';
-  if (/(level.?art|3d.?art|game.?art)/.test(s)) return 'game-artist';
-  if (/(video.?dir|script)/.test(s)) return 'video-director';
-  if (/(vfx|motion.?edit|video.?edit)/.test(s)) return 'vfx-editor';
-  if (/(sound|audio|post.?prod)/.test(s)) return 'sound-producer';
-  if (/(design|ui.?ux|\bux\b)/.test(s)) return 'designer';
-  if (/(front.?end|\bfe\b)/.test(s)) return 'frontend-dev';
-  if (/(back.?end|\bbe\b)/.test(s)) return 'backend-dev';
-  if (/(qa|verif|test|audit)/.test(s)) return 'qa-verifier';
-  return s.replace(/[^a-z0-9_-]/g, '-').slice(0, 24) || 'specialist';
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+  if (ROLES[cleaned]) return cleaned;
+  const dashed = cleaned.replace(/_/g, '-');
+  if (ROLE_ALIASES[cleaned]) return ROLE_ALIASES[cleaned];
+  if (ROLE_ALIASES[dashed]) return ROLE_ALIASES[dashed];
+  return cleaned || 'fe_dev';
 }
 
-export function allocateDeskCoords(plot, deskIndex) {
-  const local = BUILDING_LOCAL_DESKS[deskIndex % BUILDING_LOCAL_DESKS.length];
-  const desk = worldSlotCoords(plot, local);
-  return {
-    desk,
-    chair: { x: desk.x, z: desk.z + 0.72, rotY: Math.PI },
-    standoff: { x: desk.x, z: desk.z + 1.4 },
-    deskSlot: deskIndex % BUILDING_LOCAL_DESKS.length,
-  };
+export function getRoleSpec(roleId) {
+  const norm = normalizeRoleId(roleId);
+  return ROLES[norm] || null;
 }
 
-export const ZONE_TARGETS = buildingZoneTargets(HQ_PLOT);
+export function getDepartmentSpec(deptId) {
+  const key = String(deptId || '').trim().toLowerCase().replace(/^@?dept:/, '').replace(/-/g, '_');
+  return DEPARTMENTS[key] || null;
+}
+
+export function getPersonalitySpec(name) {
+  return PERSONALITIES[name] || PERSONALITIES['Pragmatic Builder'];
+}
+
+export function getBudgetTierSpec(tierId) {
+  return BUDGET_TIERS[tierId] || BUDGET_TIERS.balanced_mid;
+}
+
+export function getDeskLayout() {
+  return ROLE_ORDER.map((id) => {
+    const r = ROLES[id];
+    return {
+      deskIndex: r.deskIndex,
+      roleId: r.id,
+      name: r.name,
+      title: r.title,
+      department: r.department,
+    };
+  });
+}

@@ -1,19 +1,23 @@
-import { createHash, randomUUID } from 'node:crypto';
+#!/usr/bin/env node
+// Per-Project Single-Office HTTP + WebSocket + Streamable HTTP/SSE MCP Server (v3.0.0)
+// Serves the featherlight 3D First-Person Minecraft-style Voxel Single Office from public/.
+
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recommendStaffing } from '../public/js/staffing-advisor.js';
-import { handleAgentChat } from './chat-responder.mjs';
+import { buildTradeOffOptions, recommendBlueprint } from '../public/js/staffing-advisor.js';
+import { handleAgentChat, handleDepartmentChat } from './chat-responder.mjs';
 import { DemoChoreographer } from './demo-choreographer.mjs';
 import { MCP_TOOLS, handleMcpJsonRpc } from './mcp-tools.mjs';
+import { scoutProject } from './project-scout.mjs';
 import { CompanyStateStore } from './state-store.mjs';
 import { TranscriptWatcher, inferAgentFromFile } from './transcript-watcher.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
-const DIST_DIR = path.resolve(__dirname, '..', 'dist');
 const ASSETS_LOGO = path.resolve(__dirname, '..', 'assets', 'logo.png');
 
 const MIME_TYPES = {
@@ -24,11 +28,9 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
-  '.glb': 'model/gltf-binary',
-  '.gltf': 'model/gltf+json',
-  '.wasm': 'application/wasm',
   '.zip': 'application/zip',
 };
 
@@ -64,12 +66,20 @@ function readJsonBody(req) {
     let size = 0;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 2 * 1024 * 1024) { reject(new Error('Payload too large')); req.destroy(); return; }
+      if (size > 2 * 1024 * 1024) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
       chunks.push(chunk);
     });
     req.on('end', () => {
       if (!chunks.length) return resolve({});
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (err) { reject(err); }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch (err) {
+        reject(err);
+      }
     });
     req.on('error', reject);
   });
@@ -90,8 +100,8 @@ function sendJson(res, status, data, extraHeaders = {}) {
 
 function isMcpAuthorized(req, reqUrl, mcpToken) {
   if (!mcpToken) return true;
-  const authHeader = String(req.headers.authorization || '');
-  if (authHeader.startsWith('Bearer ') && authHeader.slice(7).trim() === mcpToken) return true;
+  const auth = String(req.headers.authorization || '');
+  if (auth.startsWith('Bearer ') && auth.slice(7).trim() === mcpToken) return true;
   if (reqUrl.searchParams.get('token') === mcpToken) return true;
   return false;
 }
@@ -99,26 +109,35 @@ function isMcpAuthorized(req, reqUrl, mcpToken) {
 export async function startOfficeServer({
   port = Number(process.env.PORT || process.env.COMPANY_OFFICE_PORT) || 4747,
   host = process.env.PORT ? '0.0.0.0' : (process.env.COMPANY_OFFICE_HOST || '127.0.0.1'),
+  projectRoot = process.env.COMPANY_PROJECT_ROOT || process.cwd(),
   dataDir,
   mcpToken = process.env.COMPANY_MCP_TOKEN || '',
 } = {}) {
-  const store = new CompanyStateStore(dataDir);
-  const watcher = new TranscriptWatcher(store, 1000);
+  const store = new CompanyStateStore({ projectRoot, dataDir });
+  const watcher = new TranscriptWatcher(store, 1200);
   const demo = new DemoChoreographer(store);
   const wsClients = new Set();
   const sseSessions = new Map();
+  const serverMetaFile = path.join(store.dataDir, 'server.json');
 
   function broadcast(obj) {
     if (!wsClients.size) return;
     const frame = encodeWsText(JSON.stringify(obj));
     for (const sock of wsClients) {
-      if (sock.destroyed || !sock.writable) { wsClients.delete(sock); continue; }
-      try { sock.write(frame); } catch { wsClients.delete(sock); }
+      if (sock.destroyed || !sock.writable) {
+        wsClients.delete(sock);
+        continue;
+      }
+      try {
+        sock.write(frame);
+      } catch {
+        wsClients.delete(sock);
+      }
     }
   }
 
   store.on('event', (ev) => {
-    broadcast({ type: 'event', event: ev, stats: store.getSnapshot().stats });
+    broadcast({ type: 'event', event: ev, stats: store.getStats() });
   });
 
   watcher.start();
@@ -139,12 +158,16 @@ export async function startOfficeServer({
     }
 
     try {
+      // Health & metadata
       if (pathname === '/api/health' && req.method === 'GET') {
         return sendJson(res, 200, {
           ok: true,
+          version: '3.0.0',
+          singleOffice: true,
+          projectRoot: store.projectRoot,
+          projectName: store.state.projectBrief.projectName,
           mode: store.state.mode,
           clients: wsClients.size,
-          version: '2.0.0',
           mcpEndpoint: '/mcp',
           sseEndpoint: '/sse',
           mcpTools: MCP_TOOLS.length,
@@ -152,7 +175,7 @@ export async function startOfficeServer({
         });
       }
 
-      // Remote Cloud MCP — Streamable HTTP (/mcp)
+      // Remote Streamable HTTP MCP (/mcp)
       if (pathname === '/mcp') {
         if (!isMcpAuthorized(req, reqUrl, mcpToken)) {
           return sendJson(res, 401, { ok: false, error: 'Unauthorized: Bearer token required (COMPANY_MCP_TOKEN)' });
@@ -162,7 +185,7 @@ export async function startOfficeServer({
           return sendJson(res, 200, {
             ok: true,
             name: 'company-office',
-            version: '2.0.0',
+            version: '3.0.0',
             transport: 'streamable-http',
             sseEndpoint: '/sse',
             tools: MCP_TOOLS.length,
@@ -176,7 +199,7 @@ export async function startOfficeServer({
         }
         if (req.method === 'POST') {
           const body = await readJsonBody(req);
-          const sessionId = String(req.headers['mcp-session-id'] || randomUUID());
+          const sessionId = String(req.headers['mcp-session-id'] || crypto.randomUUID());
           const ctx = { store, demo, publicUrl };
           if (Array.isArray(body)) {
             const results = [];
@@ -184,22 +207,32 @@ export async function startOfficeServer({
               const out = await handleMcpJsonRpc(item, ctx);
               if (out) results.push(out);
             }
-            if (!results.length) { res.writeHead(202, { 'Access-Control-Allow-Origin': '*', 'Mcp-Session-Id': sessionId }); res.end(); return; }
+            if (!results.length) {
+              res.writeHead(202, { 'Access-Control-Allow-Origin': '*', 'Mcp-Session-Id': sessionId });
+              res.end();
+              return;
+            }
             return sendJson(res, 200, results, { 'Mcp-Session-Id': sessionId });
           }
           const out = await handleMcpJsonRpc(body, ctx);
-          if (!out) { res.writeHead(202, { 'Access-Control-Allow-Origin': '*', 'Mcp-Session-Id': sessionId }); res.end(); return; }
+          if (!out) {
+            res.writeHead(202, { 'Access-Control-Allow-Origin': '*', 'Mcp-Session-Id': sessionId });
+            res.end();
+            return;
+          }
           return sendJson(res, 200, out, { 'Mcp-Session-Id': sessionId });
         }
       }
 
-      // Remote Cloud MCP — Legacy SSE transport (/sse + /messages)
+      // Legacy SSE MCP (/sse + /messages)
       if (pathname === '/sse' && req.method === 'GET') {
         if (!isMcpAuthorized(req, reqUrl, mcpToken)) {
           return sendJson(res, 401, { ok: false, error: 'Unauthorized: Bearer token required (COMPANY_MCP_TOKEN)' });
         }
-        const sessionId = randomUUID();
-        const tokenParam = mcpToken && reqUrl.searchParams.get('token') ? `&token=${encodeURIComponent(reqUrl.searchParams.get('token'))}` : '';
+        const sessionId = crypto.randomUUID();
+        const tokenParam = mcpToken && reqUrl.searchParams.get('token')
+          ? `&token=${encodeURIComponent(reqUrl.searchParams.get('token'))}`
+          : '';
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
@@ -218,78 +251,128 @@ export async function startOfficeServer({
         });
         return;
       }
+
       if (pathname === '/messages' && req.method === 'POST') {
         if (!isMcpAuthorized(req, reqUrl, mcpToken)) {
-          return sendJson(res, 401, { ok: false, error: 'Unauthorized: Bearer token required' });
+          return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
         }
         const sessionId = reqUrl.searchParams.get('sessionId') || '';
-        const session = sseSessions.get(sessionId);
+        const sess = sseSessions.get(sessionId);
         const body = await readJsonBody(req);
         const publicUrl = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || `localhost:${port}`}`;
         const out = await handleMcpJsonRpc(body, { store, demo, publicUrl });
-        if (session && !session.res.writableEnded && out) {
-          session.res.write(`event: message\ndata: ${JSON.stringify(out)}\n\n`);
+        if (sess && out && !sess.res.writableEnded) {
+          sess.res.write(`event: message\ndata: ${JSON.stringify(out)}\n\n`);
         }
-        return sendJson(res, 202, out || { ok: true });
+        return sendJson(res, 202, out || { accepted: true });
       }
 
+      // Single-office REST API
       if (pathname === '/api/state' && req.method === 'GET') {
         return sendJson(res, 200, store.getSnapshot());
       }
-      if (pathname === '/api/usage' && req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, ...store.getUsageReport() });
-      }
-      if (pathname === '/api/lighting' && req.method === 'POST') {
+
+      if (pathname === '/api/project/scout' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        store.setLighting(body.lighting);
-        return sendJson(res, 200, { ok: true, lighting: store.state.lighting });
+        const scout = scoutProject(body.projectDir || body.project_dir || store.projectRoot, { maxLines: body.maxLines || body.max_lines });
+        store.saveScoutResult(scout);
+        return sendJson(res, 200, { ok: true, scout, recommendation: recommendBlueprint({ projectType: scout.suggestedType }) });
       }
-      if (pathname === '/api/plan' && req.method === 'POST') {
-        const body = await readJsonBody(req);
+
+      if (pathname === '/api/project/setup' && req.method === 'POST') {
         demo.stop();
-        return sendJson(res, 200, { ok: true, ...store.syncPlan({ ...body, live: body.live !== false }) });
-      }
-      if (pathname === '/api/board' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, message: store.postBoardMessage({ ...body, live: body.live !== false }) });
-      }
-      if (pathname === '/api/hook' && req.method === 'POST') {
-        ingestHookPayload(await readJsonBody(req), store, watcher, demo);
-        return sendJson(res, 200, { ok: true });
+        const resSetup = store.setupProject(body);
+        return sendJson(res, 200, resSetup);
       }
 
-      // Smart Grill-Me Staffing Advisor APIs
-      if (pathname === '/api/staffing/recommend' && req.method === 'POST') {
+      if (pathname === '/api/project/brief' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, recommendation: recommendStaffing(body) });
-      }
-      if (pathname === '/api/staffing/apply' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        demo.stop();
-        return sendJson(res, 200, { ok: true, ...store.applyStaffingPlan(body) });
+        const projectBrief = store.updateProjectBrief(body);
+        return sendJson(res, 200, { ok: true, projectBrief });
       }
 
-      // Multi-building companies API
-      if (pathname === '/api/companies' && req.method === 'POST') {
+      if (pathname === '/api/options' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const result = store.createCompany(body);
-        return sendJson(res, 200, { ok: true, ...result });
-      }
-      const delMatch = pathname.match(/^\/api\/companies\/([^/]+)$/);
-      if (delMatch && req.method === 'DELETE') {
-        const result = store.deleteCompany(decodeURIComponent(delMatch[1]));
-        return sendJson(res, 200, { ok: true, ...result });
+        const options = buildTradeOffOptions({
+          goal: body.goal || store.state.projectBrief.goal,
+          projectType: body.projectType || body.project_type || store.state.projectBrief.projectType,
+          brief: store.state.projectBrief,
+          feature: body.feature || '',
+        });
+        store.setActiveOptions(options);
+        return sendJson(res, 200, { ok: true, ...options });
       }
 
-      // Hire & bulk-fire agent APIs
       if (pathname === '/api/agents/hire' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const agent = store.hireAgent(body);
+        return sendJson(res, 200, { ok: true, agent, snapshot: store.getSnapshot() });
+      }
+
+      const fireMatch = pathname.match(/^\/api\/agents\/([^/]+)\/fire$/);
+      if (fireMatch && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = store.fireAgent(decodeURIComponent(fireMatch[1]), { reason: body.reason });
+        return sendJson(res, 200, { ...out, snapshot: store.getSnapshot() });
+      }
+
+      const statusMatch = pathname.match(/^\/api\/agents\/([^/]+)\/(status|update)$/);
+      if (statusMatch && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const agent = store.updateAgentStatus(decodeURIComponent(statusMatch[1]), body, { live: Boolean(body.live) });
         return sendJson(res, 200, { ok: true, agent });
       }
-      if (pathname === '/api/agents/bulk-fire' && req.method === 'POST') {
+
+      const chatMatch = pathname.match(/^\/api\/agents\/([^/]+)\/chat$/);
+      if (chatMatch && req.method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, ...store.bulkFireAgents(body.agentIds, body.reason) });
+        const out = await handleAgentChat(store, decodeURIComponent(chatMatch[1]), body);
+        return sendJson(res, 200, out);
+      }
+
+      const deptChatMatch = pathname.match(/^\/api\/departments\/([^/]+)\/chat$/);
+      if (deptChatMatch && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await handleDepartmentChat(store, decodeURIComponent(deptChatMatch[1]), body);
+        return sendJson(res, 200, out);
+      }
+
+      if (pathname === '/api/tasks/assign' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, ...store.assignTask(body) });
+      }
+
+      const taskUpdateMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/update$/);
+      if (taskUpdateMatch && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, task: store.updateTask(decodeURIComponent(taskUpdateMatch[1]), body) });
+      }
+
+      if (pathname === '/api/usage' && req.method === 'GET') {
+        return sendJson(res, 200, store.getUsageReport());
+      }
+
+      if (pathname === '/api/usage/log' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, usage: store.logUsage(body) });
+      }
+
+      if (pathname === '/api/qa/run' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const qaGate = store.recordQaGate(body);
+        return sendJson(res, 200, { ok: true, qaGate });
+      }
+
+      if (pathname === '/api/directives/poll' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, directives: store.pollDirectives(body.agentId || '*') });
+      }
+
+      const dirReplyMatch = pathname.match(/^\/api\/agents\/([^/]+)\/directives\/reply$/);
+      if (dirReplyMatch && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, store.replyDirective(decodeURIComponent(dirReplyMatch[1]), body.directiveId, body.reply));
       }
 
       if (pathname === '/api/demo/simulate' && req.method === 'POST') {
@@ -299,101 +382,64 @@ export async function startOfficeServer({
         if (body.action === 'reset') {
           demo.stop();
           store.state = store.createDefaultState();
+          store.saveNow();
           store.emitEvent('state:reset', { snapshot: store.getSnapshot() });
-          store.scheduleSave();
-          return sendJson(res, 200, { ok: true, reset: true });
+          return sendJson(res, 200, { ok: true, reset: true, snapshot: store.getSnapshot() });
         }
-        return sendJson(res, 200, { ok: true, ...demo.start(body.intervalMs || 6500) });
+        return sendJson(res, 200, { ok: true, ...demo.start(body.intervalMs || 5500) });
       }
 
-      // Agent-scoped routes
-      const m = pathname.match(/^\/api\/agents\/([^/]+)\/(update|action|chat|clear-unread|fire|move|directives\/poll|directives\/reply)$/);
-      if (m && req.method === 'POST') {
-        const agentId = decodeURIComponent(m[1]);
-        const op = m[2];
+      if (pathname === '/api/hook' && req.method === 'POST') {
         const body = await readJsonBody(req);
-
-        if (op === 'fire') {
-          return sendJson(res, 200, { ok: true, ...store.fireAgent(agentId, body) });
-        }
-        if (op === 'move') {
-          return sendJson(res, 200, { ok: true, agent: store.moveAgent(agentId, body.companyId) });
-        }
-        if (op === 'update') {
-          if (body.live !== false) demo.stop();
-          return sendJson(res, 200, { ok: true, agent: store.updateAgent(agentId, body, { live: body.live !== false }) });
-        }
-        if (op === 'clear-unread') {
-          store.clearUnread(agentId);
-          return sendJson(res, 200, { ok: true });
-        }
-        if (op === 'action') {
-          return sendJson(res, 200, executeAgentAction(store, agentId, body));
-        }
-        if (op === 'chat') {
-          return sendJson(res, 200, { ok: true, ...(await handleAgentChat(store, agentId, body)) });
-        }
-        if (op === 'directives/poll') {
-          return sendJson(res, 200, { ok: true, directives: store.pollDirectives(agentId) });
-        }
-        if (op === 'directives/reply') {
-          return sendJson(res, 200, { ok: true, ...store.replyDirective(agentId, body.directiveId, body.reply) });
-        }
+        ingestHookPayload(body, store, watcher, demo);
+        return sendJson(res, 200, { ok: true });
       }
 
-      if (pathname === '/api/directives/poll' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, directives: store.pollDirectives(body.agentId || '*') });
+      // Explicitly return 404 for removed v2 multi-building routes
+      if (pathname === '/api/companies' || pathname.startsWith('/api/companies/')) {
+        return sendJson(res, 404, { ok: false, error: 'Multi-building /api/companies removed in v3.0.0 single-office mode.' });
       }
 
-      // Safe downloadable .zip bundles (/downloads/<file>)
-      if (pathname.startsWith('/downloads/') && (req.method === 'GET' || req.method === 'HEAD')) {
-        const fileName = path.basename(pathname.slice('/downloads/'.length));
-        if (!fileName.endsWith('.zip') || fileName.includes('..')) {
-          res.writeHead(400); res.end('Invalid download filename'); return;
-        }
-        const candidates = [path.join(PUBLIC_DIR, 'downloads', fileName), path.join(DIST_DIR, fileName)];
-        const hit = candidates.find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
-        if (!hit) { res.writeHead(404); res.end('Download not found'); return; }
-        res.writeHead(200, {
-          'Content-Type': 'application/zip',
-          'Content-Disposition': `attachment; filename="${fileName}"`,
-          'Content-Length': String(fs.statSync(hit).size),
-          'Access-Control-Allow-Origin': '*',
-        });
-        if (req.method === 'HEAD') { res.end(); return; }
-        fs.createReadStream(hit).pipe(res);
-        return;
+      if (pathname.startsWith('/api/')) {
+        return sendJson(res, 404, { ok: false, error: `Not found: ${pathname}` });
       }
 
-      if (pathname === '/assets/logo.png' && fs.existsSync(ASSETS_LOGO)) {
-        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
+      // Static files from public/
+      if (pathname === '/logo.png' && fs.existsSync(ASSETS_LOGO)) {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
         fs.createReadStream(ASSETS_LOGO).pipe(res);
         return;
       }
 
-      const rel = pathname === '/' ? '/index.html' : pathname;
-      const target = path.resolve(PUBLIC_DIR, `.${rel}`);
-      if (!target.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end('Forbidden'); return; }
-      if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) { res.writeHead(404); res.end('Not Found'); return; }
-      const ext = path.extname(target).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': ext === '.glb' ? 'public, max-age=300' : 'no-cache',
-      });
-      fs.createReadStream(target).pipe(res);
+      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const fullPath = path.resolve(PUBLIC_DIR, rel);
+      if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+      fs.createReadStream(fullPath).pipe(res);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || String(err) });
     }
   });
 
+  // WebSocket upgrade handler (RFC 6455 minimal zero-dep)
   server.on('upgrade', (req, socket) => {
-    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    if (reqUrl.pathname !== '/ws') { socket.destroy(); return; }
     const key = req.headers['sec-websocket-key'];
-    if (!key) { socket.destroy(); return; }
-    const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
-    socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${accept}`, '\r\n'].join('\r\n'));
+    if (!key) {
+      socket.destroy();
+      return;
+    }
+    const accept = crypto
+      .createHash('sha1')
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
     wsClients.add(socket);
     socket.write(encodeWsText(JSON.stringify({ type: 'snapshot', snapshot: store.getSnapshot() })));
 
@@ -405,18 +451,29 @@ export async function startOfficeServer({
         const masked = (buffer[1] & 0x80) !== 0;
         let len = buffer[1] & 0x7f;
         let offset = 2;
-        if (len === 126) { if (buffer.length < 4) return; len = buffer.readUInt16BE(2); offset = 4; }
-        else if (len === 127) { if (buffer.length < 10) return; len = Number(buffer.readBigUInt64BE(2)); offset = 10; }
+        if (len === 126) {
+          if (buffer.length < 4) return;
+          len = buffer.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buffer.length < 10) return;
+          len = Number(buffer.readBigUInt64BE(2));
+          offset = 10;
+        }
         const maskLen = masked ? 4 : 0;
         if (buffer.length < offset + maskLen + len) return;
         let payload = buffer.subarray(offset + maskLen, offset + maskLen + len);
         if (masked) {
           const mask = buffer.subarray(offset, offset + 4);
           payload = Buffer.from(payload);
-          for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+          for (let i = 0; i < payload.length; i += 1) payload[i] ^= mask[i % 4];
         }
         buffer = buffer.subarray(offset + maskLen + len);
-        if (opcode === 0x8) { wsClients.delete(socket); socket.end(); return; }
+        if (opcode === 0x8) {
+          wsClients.delete(socket);
+          socket.end();
+          return;
+        }
         if (opcode === 0x9) socket.write(encodeWsPong(payload));
         if (opcode === 0x1) handleWsRpc(payload.toString('utf8'), socket, { store, demo });
       }
@@ -425,21 +482,47 @@ export async function startOfficeServer({
     socket.on('error', () => wsClients.delete(socket));
   });
 
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, resolve);
+  });
+
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
   const displayHost = host === '0.0.0.0' || host === '127.0.0.1' ? 'localhost' : host;
+  const url = `http://${displayHost}:${actualPort}`;
+
+  try {
+    fs.writeFileSync(serverMetaFile, `${JSON.stringify({ url, port: actualPort, pid: process.pid, projectRoot: store.projectRoot, version: '3.0.0', startedAt: new Date().toISOString() }, null, 2)}\n`, 'utf8');
+  } catch {
+    // Ignore
+  }
+
   return {
-    server, store, watcher, demo, port: actualPort, url: `http://${displayHost}:${actualPort}`,
+    server,
+    store,
+    watcher,
+    demo,
+    port: actualPort,
+    url,
     async close() {
       demo.stop();
       watcher.stop();
       store.saveNow();
+      try {
+        if (fs.existsSync(serverMetaFile)) fs.unlinkSync(serverMetaFile);
+      } catch {
+        // Ignore
+      }
       for (const s of wsClients) s.destroy();
       wsClients.clear();
       for (const sess of sseSessions.values()) {
         clearInterval(sess.keepAlive);
-        try { sess.res.end(); } catch {}
+        try {
+          sess.res.end();
+        } catch {
+          // Ignore
+        }
       }
       sseSessions.clear();
       await new Promise((r) => server.close(r));
@@ -447,27 +530,10 @@ export async function startOfficeServer({
   };
 }
 
-function executeAgentAction(store, agentId, body) {
-  if (body.action === 'war_room') {
-    return { ok: true, agent: store.updateAgent(agentId, { status: 'war_room', targetZone: 'war_room', currentActivity: body.note || 'Stepped into the War Room to review the plan' }) };
-  }
-  if (body.action === 'lounge') {
-    return { ok: true, agent: store.updateAgent(agentId, { status: 'waiting', targetZone: 'lounge', currentActivity: body.note || 'Taking a tea break (0-token standby)' }) };
-  }
-  if (body.action === 'desk') {
-    return { ok: true, agent: store.updateAgent(agentId, { status: 'working', targetZone: 'desk', currentActivity: body.note || 'Back at desk resuming work' }) };
-  }
-  if (body.action === 'handoff' && body.to) {
-    return { ok: true, message: store.postBoardMessage({ from: agentId, to: body.to, text: body.note || `@${body.to} Walking over across the campus for a check-in!`, triggerHandoff: true }) };
-  }
-  return { ok: false, error: `Unknown action: ${body.action}` };
-}
-
 function ingestHookPayload(payload, store, watcher, demo) {
   if (!payload || typeof payload !== 'object') return;
   const eventName = payload.hookEventName || payload.event || '';
   const cwd = payload.cwd || (Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : null);
-  if (cwd) store.state.project.workspacePath = cwd;
   if (payload.transcriptPath) watcher.register(payload.transcriptPath, payload.agentId || 'architect');
   const toolName = payload.toolName || payload.tool || '';
   const toolInput = payload.toolInput || payload.toolArgs || payload.args || {};
@@ -475,22 +541,17 @@ function ingestHookPayload(payload, store, watcher, demo) {
   if (eventName === 'SessionStart') {
     demo.stop();
     store.setMode('live');
-    if (cwd) store.syncPlan({ name: path.basename(cwd), workspacePath: cwd, live: true });
-    return;
-  }
-  if (toolName === 'swarm') {
-    demo.stop();
-    watcher.ingestRecord({ tool: 'swarm', args: toolInput }, 'pm');
+    if (cwd) store.updateProjectBrief({ projectName: path.basename(cwd), decision_note: 'Live session started' });
     return;
   }
   if (toolName === 'replace_file_content' || toolName === 'write_to_file') {
     demo.stop();
-    watcher.ingestRecord({ tool: toolName, args: toolInput }, inferAgentFromFile(toolInput.TargetFile, 'frontend-dev'));
+    watcher.ingestRecord({ tool: toolName, args: toolInput }, inferAgentFromFile(toolInput.TargetFile, 'fe_dev'));
     return;
   }
   if (toolName === 'run_command') {
     demo.stop();
-    watcher.ingestRecord({ tool: 'run_command', args: toolInput, output: payload.toolResponse || payload.output || '' }, 'worker');
+    watcher.ingestRecord({ tool: 'run_command', args: toolInput, output: payload.toolResponse || payload.output || '' }, 'qa_lead');
     return;
   }
   if (eventName === 'PreInvocation' && payload.lastUserInput) {
@@ -498,15 +559,20 @@ function ingestHookPayload(payload, store, watcher, demo) {
     if (input.includes('/company') || input.includes('/plan')) {
       demo.stop();
       store.setMode('live');
-      store.syncPlan({ phase: input.includes('/company') ? 'Wave 1: War Room Planning (/company)' : 'Planning Mode (/plan)', live: true });
-      store.updateAgent('pm', { status: 'war_room', targetZone: 'war_room', currentActivity: input.slice(0, 120) }, { live: true });
+      if (store.state.agents.po) {
+        store.updateAgentStatus('po', { status: 'war_room', zone: 'war_room', activity: input.slice(0, 120) }, { live: true });
+      }
     }
   }
 }
 
 async function handleWsRpc(rawText, socket, { store, demo }) {
   let msg;
-  try { msg = JSON.parse(rawText); } catch { return; }
+  try {
+    msg = JSON.parse(rawText);
+  } catch {
+    return;
+  }
   if (!msg || typeof msg !== 'object' || !msg.rpc) return;
   const reply = (payload) => {
     if (!socket.destroyed && socket.writable) {
@@ -517,44 +583,50 @@ async function handleWsRpc(rawText, socket, { store, demo }) {
     switch (msg.rpc) {
       case 'chat':
         return reply({ ok: true, result: await handleAgentChat(store, msg.agentId, { message: msg.message, forceDirective: Boolean(msg.forceDirective) }) });
+      case 'department_chat':
+        return reply({ ok: true, result: await handleDepartmentChat(store, msg.departmentId, { message: msg.message }) });
+      case 'setup_project':
+        demo.stop();
+        return reply({ ok: true, result: store.setupProject(msg.payload || {}) });
+      case 'scout_project': {
+        const scout = scoutProject(msg.projectDir || store.projectRoot);
+        store.saveScoutResult(scout);
+        return reply({ ok: true, result: { scout, recommendation: recommendBlueprint({ projectType: scout.suggestedType }) } });
+      }
+      case 'present_options':
+        return reply({
+          ok: true,
+          result: store.setActiveOptions(buildTradeOffOptions({
+            goal: msg.goal || store.state.projectBrief.goal,
+            projectType: msg.projectType || store.state.projectBrief.projectType,
+            brief: store.state.projectBrief,
+            feature: msg.feature || '',
+          })),
+        });
+      case 'hire_agent':
+        return reply({ ok: true, result: { agent: store.hireAgent(msg.payload || msg) } });
+      case 'fire_agent':
+        return reply({ ok: true, result: store.fireAgent(msg.agentId, { reason: msg.reason }) });
+      case 'agent_status':
+        return reply({ ok: true, result: { agent: store.updateAgentStatus(msg.agentId, msg.patch || msg) } });
+      case 'qa_gate':
+        return reply({ ok: true, result: { qaGate: store.recordQaGate(msg.payload || {}) } });
+      case 'clear_unread':
+        store.clearUnread(msg.agentId);
+        return reply({ ok: true });
+      case 'lighting':
+        return reply({ ok: true, result: { lighting: store.setLighting(msg.lighting) } });
       case 'demo':
         if (msg.action === 'stop') return reply({ ok: true, result: demo.stop() });
         if (msg.action === 'step') return reply({ ok: true, result: demo.stepOnce() });
         if (msg.action === 'reset') {
           demo.stop();
           store.state = store.createDefaultState();
+          store.saveNow();
           store.emitEvent('state:reset', { snapshot: store.getSnapshot() });
-          store.scheduleSave();
-          return reply({ ok: true, result: { reset: true } });
+          return reply({ ok: true, result: { reset: true, snapshot: store.getSnapshot() } });
         }
-        return reply({ ok: true, result: demo.start(msg.intervalMs || 6500) });
-      case 'lighting':
-        store.setLighting(msg.lighting);
-        return reply({ ok: true, result: { lighting: store.state.lighting } });
-      case 'clear_unread':
-        store.clearUnread(msg.agentId);
-        return reply({ ok: true });
-      case 'agent_action':
-        return reply(executeAgentAction(store, msg.agentId, msg));
-      case 'hire_agent':
-        return reply({ ok: true, result: { agent: store.hireAgent(msg.payload || msg) } });
-      case 'move_agent':
-        return reply({ ok: true, result: { agent: store.moveAgent(msg.agentId, msg.companyId) } });
-      case 'fire_agent':
-        return reply({ ok: true, result: store.fireAgent(msg.agentId, { reason: msg.reason }) });
-      case 'bulk_fire_agents':
-        return reply({ ok: true, result: store.bulkFireAgents(msg.agentIds, msg.reason) });
-      case 'create_company':
-        return reply({ ok: true, result: store.createCompany(msg.payload || msg) });
-      case 'delete_company':
-        return reply({ ok: true, result: store.deleteCompany(msg.companyId) });
-      case 'recommend_staffing':
-        return reply({ ok: true, result: recommendStaffing(msg.payload || msg.answers || {}) });
-      case 'apply_staffing':
-        demo.stop();
-        return reply({ ok: true, result: store.applyStaffingPlan(msg.payload || msg.plan || {}) });
-      case 'get_usage':
-        return reply({ ok: true, result: store.getUsageReport() });
+        return reply({ ok: true, result: demo.start(msg.intervalMs || 5500) });
       default:
         return reply({ ok: false, error: `Unknown RPC: ${msg.rpc}` });
     }
@@ -565,6 +637,9 @@ async function handleWsRpc(rawText, socket, { store, demo }) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   startOfficeServer()
-    .then(({ url }) => console.log(`[company-office] Studio Ghibli Campus listening at ${url}`))
-    .catch((err) => { console.error('[company-office] Failed to start:', err); process.exit(1); });
+    .then(({ url, store }) => console.log(`[company-office] v3.0.0 Voxel Single Office listening at ${url} (project: ${store.projectRoot})`))
+    .catch((err) => {
+      console.error('[company-office] Failed to start:', err);
+      process.exit(1);
+    });
 }

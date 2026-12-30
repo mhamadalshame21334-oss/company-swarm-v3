@@ -1,46 +1,201 @@
-// Shared 12-tool MCP core used by Remote Cloud HTTP/SSE (/mcp, /sse) and referenced by stdio bridge.
-import { recommendStaffing } from '../public/js/staffing-advisor.js';
+// 13-Tool MCP Registry & JSON-RPC 2.0 Dispatcher for Company Single-Office Plugin v3.0.0
+
+import { execSync } from 'node:child_process';
+import { buildTradeOffOptions } from '../public/js/staffing-advisor.js';
+import { handleAgentChat, handleDepartmentChat } from './chat-responder.mjs';
+import { scoutProject } from './project-scout.mjs';
 
 export const MCP_TOOLS = [
-  { name: 'company_open_office', description: 'Ensure the Company 3D Swarm Campus server is running and return the live URL plus campus stats.', inputSchema: { type: 'object', properties: { startDemoIfIdle: { type: 'boolean' } } } },
-  { name: 'company_sync_plan', description: 'Sync active project mission, phase, and Kanban stories onto the War Room whiteboard.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, mission: { type: 'string' }, phase: { type: 'string' }, stories: { type: 'array', items: { type: 'object' } } } } },
-  { name: 'company_update_agent', description: 'Update an agent movement zone, status, spoken summary, active file, and live monitor lines.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string' }, targetZone: { type: 'string' }, currentActivity: { type: 'string' }, spokenStatus: { type: 'string' }, activeFile: { type: 'string' }, screenType: { type: 'string' }, screenLines: { type: 'array', items: { type: 'string' } }, llmModel: { type: 'string' }, incrementStep: { type: 'number' } }, required: ['id'] } },
-  { name: 'company_poll_direct_messages', description: 'Poll queued 1-on-1 private desk directives sent by the user to an agent (or "*" for all).', inputSchema: { type: 'object', properties: { agent_id: { type: 'string' } } } },
-  { name: 'company_reply_direct_message', description: 'Reply directly inside an agent 1-on-1 private desk chat thread after executing a queued directive.', inputSchema: { type: 'object', properties: { agent_id: { type: 'string' }, directive_id: { type: 'string' }, reply: { type: 'string' } }, required: ['agent_id', 'reply'] } },
-  { name: 'company_get_office_snapshot', description: 'Return compact snapshot of all buildings, agents, stories, and pending inbox counts.', inputSchema: { type: 'object', properties: {} } },
-  { name: 'company_hire_agent', description: 'Deploy (hire) a new agent onto a free desk inside Software Dev HQ or any department/partner building.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, title: { type: 'string' }, rolePreset: { type: 'string' }, companyId: { type: 'string' }, llmModel: { type: 'string' }, brief: { type: 'string' } }, required: ['name'] } },
-  { name: 'company_fire_agent', description: 'Fire (dismiss) an agent from the 3D campus while archiving their final token & cost usage into the ledger.', inputSchema: { type: 'object', properties: { agent_id: { type: 'string' }, reason: { type: 'string' } }, required: ['agent_id'] } },
-  { name: 'company_create_building', description: 'Construct a new company or department building on an open plot (ui_ux_agency, game_dev_studio, video_dev_studio, security_firm, marketing_studio, ai_research_lab, devops_ops, custom).', inputSchema: { type: 'object', properties: { name: { type: 'string' }, purpose: { type: 'string' }, template: { type: 'string' }, accentColor: { type: 'string' }, spawnStarterTeam: { type: 'boolean' } }, required: ['name'] } },
-  { name: 'company_get_usage_report', description: 'Fetch full per-agent and per-company token usage, tool calls, active vs zero-token idle time, and estimated USD cost.', inputSchema: { type: 'object', properties: {} } },
   {
-    name: 'company_recommend_staffing',
-    description: 'Run the Smart Grill-Me Staffing Advisor for a project brief and return recommended departments (Software HQ, UI/UX, Game Dev, Video Dev, optional Security), shared PM/PO & specialists, cost estimate, and tailored Kanban stories.',
+    name: 'company_scout_project',
+    description: 'Zero-token read-only scan of the target project directory producing a <=45-line projectContextPack shared by all seated agents.',
     inputSchema: {
       type: 'object',
       properties: {
-        goal: { type: 'string' },
-        projectType: { type: 'string', enum: ['software', 'game', 'video', 'design', 'full_launch'] },
-        deliverables: { type: 'array', items: { type: 'string' } },
-        scope: { type: 'string', enum: ['mvp', 'production', 'flagship'] },
-        budget: { type: 'string', enum: ['lean', 'balanced', 'full'] },
-        leadership: { type: 'string', enum: ['shared_hq', 'dept_leads', 'minimal'] },
+        project_dir: { type: 'string', description: 'Optional project directory (defaults to COMPANY_PROJECT_ROOT / cwd).' },
+        max_lines: { type: 'number', description: 'Maximum lines in projectContextPack (10..45, default 45).' },
       },
     },
   },
   {
-    name: 'company_apply_staffing',
-    description: 'Apply an approved staffing plan live to the 3D campus: opens/closes department buildings, hires/fires agents with usage archival, updates model tiers, and syncs War Room Kanban stories.',
+    name: 'company_setup_project',
+    description: 'Stage 2 setup: configure the single office from the 3-round interview, selecting a researched blueprint (4-7 agents) and personalities.',
+    inputSchema: {
+      type: 'object',
+      required: ['project_name', 'project_type'],
+      properties: {
+        project_name: { type: 'string' },
+        project_type: { type: 'string', enum: ['web_saas', 'mobile_app', 'game_dev', 'video_prod', 'ui_ux_design', 'ai_backend', 'hybrid'] },
+        vision: { type: 'string' },
+        audience: { type: 'string' },
+        goal: { type: 'string' },
+        features: { type: 'array', items: { type: 'string' } },
+        design_notes: { type: 'string' },
+        tech_stack: { type: 'array', items: { type: 'string' } },
+        non_goals: { type: 'array', items: { type: 'string' } },
+        edge_cases: { type: 'array', items: { type: 'string' } },
+        budget_tier: { type: 'string', enum: ['best_usage', 'balanced_mid', 'best_time'] },
+        approval_gates: { type: 'array', items: { type: 'string' } },
+        seated_agents: { type: 'array', items: { type: 'string' } },
+        personalities: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'company_get_state',
+    description: 'Return the single-office state snapshot including shared projectBrief, 6 departments, seated agents, tasks, QA gate, and usage ledger.',
     inputSchema: {
       type: 'object',
       properties: {
-        projectName: { type: 'string' },
-        mission: { type: 'string' },
-        closeDisabledDepartments: { type: 'boolean' },
-        departments: { type: 'array', items: { type: 'object' } },
-        agents: { type: 'array', items: { type: 'object' } },
-        stories: { type: 'array', items: { type: 'object' } },
+        include_chats: { type: 'boolean', description: 'Include 1-on-1 and department chat transcripts (default false for low tokens).' },
       },
-      required: ['departments', 'agents'],
+    },
+  },
+  {
+    name: 'company_update_project_brief',
+    description: 'Update the shared projectBrief (and log a Silent PO Maya Sync decision entry).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_name: { type: 'string' },
+        vision: { type: 'string' },
+        goal: { type: 'string' },
+        features: { type: 'array', items: { type: 'string' } },
+        non_goals: { type: 'array', items: { type: 'string' } },
+        tech_stack: { type: 'array', items: { type: 'string' } },
+        budget_tier: { type: 'string', enum: ['best_usage', 'balanced_mid', 'best_time'] },
+        decision_note: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'company_hire_agent',
+    description: 'Seat an agent at an open desk (max 16 desks) in the single office with optional personality preset.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent_id: { type: 'string' },
+        name: { type: 'string' },
+        title: { type: 'string' },
+        department: { type: 'string', enum: ['leadership', 'ui_ux', 'software', 'game_dev', 'video_prod', 'qa_ops'] },
+        personality: { type: 'string', enum: ['Cozy Mentor', 'Blunt Critic', 'Socratic Challenger', 'Pragmatic Builder'] },
+        model_tier: { type: 'string' },
+        brief: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'company_fire_agent',
+    description: 'Remove a seated agent from the single office while archiving their usage metrics.',
+    inputSchema: {
+      type: 'object',
+      required: ['agent_id'],
+      properties: {
+        agent_id: { type: 'string' },
+        reason: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'company_assign_task',
+    description: 'Assign a sprint task with disjoint fileGlobs checking (warns if parallel tasks overlap).',
+    inputSchema: {
+      type: 'object',
+      required: ['title', 'owner'],
+      properties: {
+        id: { type: 'string' },
+        title: { type: 'string' },
+        owner: { type: 'string' },
+        department: { type: 'string' },
+        status: { type: 'string', enum: ['backlog', 'in_progress', 'qa', 'done'] },
+        file_globs: { type: 'array', items: { type: 'string' } },
+        acceptance: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'company_agent_status',
+    description: 'Update an agent status, zone (desk|war_room|lounge), activity, active file, bubble, or token delta.',
+    inputSchema: {
+      type: 'object',
+      required: ['agent_id'],
+      properties: {
+        agent_id: { type: 'string' },
+        status: { type: 'string', enum: ['idle', 'working', 'war_room', 'qa', 'critique'] },
+        zone: { type: 'string', enum: ['desk', 'war_room', 'lounge'] },
+        activity: { type: 'string' },
+        active_file: { type: 'string' },
+        bubble: { type: 'string' },
+        tokens_delta: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'company_chat_agent',
+    description: 'Send a 1-on-1 message to a seated agent grounded in shared projectBrief (with Silent PO Maya Sync on scope deltas).',
+    inputSchema: {
+      type: 'object',
+      required: ['agent_id', 'message'],
+      properties: {
+        agent_id: { type: 'string' },
+        message: { type: 'string' },
+        force_directive: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'company_chat_department',
+    description: 'Broadcast a CEO message to every seated agent in a department zone and receive grounded responses.',
+    inputSchema: {
+      type: 'object',
+      required: ['department_id', 'message'],
+      properties: {
+        department_id: { type: 'string', enum: ['leadership', 'ui_ux', 'software', 'game_dev', 'video_prod', 'qa_ops'] },
+        message: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'company_present_options',
+    description: 'Generate the 3-Tier Trade-Off Matrix (Option A: Best Usage, Option B: Balanced Mid [Recommended], Option C: Best Time) before starting implementation.',
+    inputSchema: {
+      type: 'object',
+      required: ['goal'],
+      properties: {
+        goal: { type: 'string' },
+        project_type: { type: 'string' },
+        feature: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'company_log_usage',
+    description: 'Record token and tool-call usage for an agent against the active budget tier cap.',
+    inputSchema: {
+      type: 'object',
+      required: ['agent_id'],
+      properties: {
+        agent_id: { type: 'string' },
+        input_tokens: { type: 'number' },
+        output_tokens: { type: 'number' },
+        model_tier: { type: 'string' },
+        calls: { type: 'number' },
+        note: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'company_run_qa_gate',
+    description: 'Record or execute the independent Wave-3 QA Gate (@qa_lead Sam) against Maya binary checklist.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        checklist: { type: 'array', items: { type: 'string' } },
+        passed: { type: 'boolean' },
+        output: { type: 'string' },
+        execute: { type: 'boolean', description: 'When true, executes command inside projectRoot and records exit status.' },
+      },
     },
   },
 ];
@@ -53,51 +208,84 @@ function toolErr(message) {
   return { isError: true, content: [{ type: 'text', text: String(message) }] };
 }
 
-export async function callMcpTool(name, args = {}, { store, demo, publicUrl }) {
+export async function callMcpTool(name, args = {}, ctx = {}) {
+  const { store, demo, publicUrl } = ctx;
   switch (name) {
-    case 'company_open_office':
-      if (args.startDemoIfIdle && demo) demo.start();
-      return toolOk({ url: publicUrl, ...store.getSnapshot().stats });
-    case 'company_sync_plan':
-      if (demo) demo.stop();
-      return toolOk({ url: publicUrl, ...store.syncPlan({ ...args, live: true }) });
-    case 'company_update_agent': {
-      if (demo) demo.stop();
-      const { id, ...patch } = args;
-      if (!id) return toolErr('Agent id is required');
-      return toolOk({ agent: store.updateAgent(id, patch, { live: true }) });
+    case 'company_scout_project': {
+      const target = args.project_dir || store.projectRoot;
+      const scout = scoutProject(target, { maxLines: args.max_lines });
+      store.saveScoutResult(scout);
+      return toolOk({ ...scout, url: publicUrl });
     }
-    case 'company_poll_direct_messages':
-      return toolOk({ directives: store.pollDirectives(args.agent_id || '*') });
-    case 'company_reply_direct_message':
-      return toolOk(store.replyDirective(args.agent_id, args.directive_id, args.reply));
-    case 'company_get_office_snapshot': {
-      const s = store.getSnapshot();
-      return toolOk({
-        url: publicUrl,
-        mode: s.mode,
-        stats: s.stats,
-        companies: Object.values(s.companies).map((c) => ({ id: c.id, name: c.name, plotIndex: c.plotIndex, template: c.template })),
-        agents: Object.values(s.agents).map((a) => ({ id: a.id, name: a.name, title: a.title, companyId: a.companyId, status: a.status, tokens: a.usage?.totalTokens || 0 })),
-      });
+    case 'company_setup_project': {
+      if (demo) demo.stop();
+      const res = store.setupProject(args);
+      const { snapshot, ...summary } = res;
+      return toolOk({ ...summary, url: publicUrl, stats: snapshot.stats });
     }
-    case 'company_hire_agent':
-      return toolOk({ agent: store.hireAgent(args) });
-    case 'company_fire_agent':
+    case 'company_get_state': {
+      return toolOk({ url: publicUrl, ...store.getSnapshot({ includeChats: Boolean(args.include_chats) }) });
+    }
+    case 'company_update_project_brief': {
+      const brief = store.updateProjectBrief(args);
+      return toolOk({ ok: true, projectBrief: brief });
+    }
+    case 'company_hire_agent': {
+      return toolOk({ ok: true, agent: store.hireAgent(args) });
+    }
+    case 'company_fire_agent': {
       return toolOk(store.fireAgent(args.agent_id, { reason: args.reason }));
-    case 'company_create_building':
-      return toolOk(store.createCompany(args));
-    case 'company_get_usage_report':
-      return toolOk(store.getUsageReport());
-    case 'company_recommend_staffing':
-      return toolOk(recommendStaffing(args));
-    case 'company_apply_staffing':
-      if (demo) demo.stop();
-      {
-        const res = store.applyStaffingPlan(args);
-        const { snapshot, ...summary } = res;
-        return toolOk({ ...summary, url: publicUrl, stats: snapshot.stats });
+    }
+    case 'company_assign_task': {
+      return toolOk({ ok: true, ...store.assignTask(args) });
+    }
+    case 'company_agent_status': {
+      const { agent_id, ...patch } = args;
+      return toolOk({ ok: true, agent: store.updateAgentStatus(agent_id, patch, { live: true }) });
+    }
+    case 'company_chat_agent': {
+      return toolOk(await handleAgentChat(store, args.agent_id, {
+        message: args.message,
+        forceDirective: Boolean(args.force_directive),
+      }));
+    }
+    case 'company_chat_department': {
+      return toolOk(await handleDepartmentChat(store, args.department_id, { message: args.message }));
+    }
+    case 'company_present_options': {
+      const options = buildTradeOffOptions({
+        goal: args.goal,
+        projectType: args.project_type || store.state.projectBrief.projectType,
+        brief: store.state.projectBrief,
+        feature: args.feature || '',
+      });
+      store.setActiveOptions(options);
+      return toolOk({ ok: true, ...options });
+    }
+    case 'company_log_usage': {
+      return toolOk({ ok: true, usage: store.logUsage(args) });
+    }
+    case 'company_run_qa_gate': {
+      let passed = typeof args.passed === 'boolean' ? args.passed : null;
+      let output = args.output || '';
+      const cmd = args.command || store.state.projectBrief?.detectedCommands?.test || null;
+      if (args.execute && cmd) {
+        try {
+          output = execSync(cmd, {
+            cwd: store.projectRoot,
+            encoding: 'utf8',
+            timeout: 60000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          passed = true;
+        } catch (err) {
+          output = `${err.stdout || ''}\n${err.stderr || err.message || ''}`.trim();
+          passed = false;
+        }
       }
+      const qaGate = store.recordQaGate({ command: cmd, checklist: args.checklist, passed, output });
+      return toolOk({ ok: true, qaGate });
+    }
     default:
       return toolErr(`Unknown tool: ${name}`);
   }
@@ -108,7 +296,6 @@ export async function handleMcpJsonRpc(msg, ctx) {
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
   }
   const { id, method, params } = msg;
-  // Notifications require no response
   if (method === 'notifications/initialized' || method === 'notifications/cancelled' || id === undefined) {
     return null;
   }
@@ -119,7 +306,7 @@ export async function handleMcpJsonRpc(msg, ctx) {
       result: {
         protocolVersion: params?.protocolVersion || '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'company-office', version: '2.0.0' },
+        serverInfo: { name: 'company-office', version: '3.0.0' },
       },
     };
   }

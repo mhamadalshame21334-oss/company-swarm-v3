@@ -1,16 +1,21 @@
 {
   "name": "company-swarm-plugin",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "Cross-platform AI Company 3D Swarm Campus & /company Skill (Antigravity, Claude Code/Desktop, Cursor, Windsurf, Codex/ChatGPT) with 4 default departments, Smart Grill-Me Staffer, and 12-tool stdio + Remote HTTP/SSE MCP.",
+  "description": "Per-project single-company AI plugin (v3.0.0) with a featherlight first-person 3D Minecraft-style voxel office, 5 Low-Usage Swarm Laws, 7 project blueprints, and 13-tool stdio/HTTP/SSE MCP server.",
   "license": "MIT",
+  "bin": {
+    "company": "./bin/company.mjs"
+  },
   "engines": {
     "node": ">=20.0.0"
   },
   "scripts": {
     "start": "node server/office-server.mjs",
     "mcp": "node mcp/company-mcp.mjs",
+    "init": "node bin/company.mjs init",
+    "scout": "node bin/company.mjs scout",
     "test": "node --test tests/plugin.test.mjs",
     "package": "node scripts/package-release.mjs",
     "pipeline:images": "python3 scripts/ubuntu_character_pipeline/process_nanobanana_sheets.py",

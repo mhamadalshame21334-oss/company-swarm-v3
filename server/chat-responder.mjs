@@ -1,108 +1,74 @@
-// Dual-Mode 1-on-1 Private Desk Chat Responder:
-// 1) Instant (<150ms) grounded first-person telemetry reply from live agent state.
-// 2) Actionable directives automatically queue into pendingDirectives for real Antigravity swarm agents.
+// 1-on-1 Agent & Whole-Department Group Chat Responder (v3.0.0)
+// Grounded in the shared state.projectBrief + agent role + personality.
+// Automatically logs Silent PO Maya Sync when scope, features, priorities, or decisions change.
 
-const ACTION_VERBS =
-  /\b(add|fix|change|update|refactor|build|create|implement|remove|delete|move|switch|prioritize|write|test|run|deploy|push|commit|rename|optimize|patch|investigate|debug|install|review|summon|call|go to)\b/i;
+import { getDepartmentSpec, getPersonalitySpec, normalizeRoleId } from './roles.mjs';
 
-function isStatusQuestion(text) {
-  const t = text.trim();
-  if (t.endsWith('?') && !/\b(can you|could you|please)\s+(add|fix|change|update|refactor|build|create|implement|remove|move|run)/i.test(t)) {
-    return true;
-  }
-  return /\b(what are you|status|progress|doing|working on|blocker|blocked|diff|screen|file|criteria|story|stories|plan|why|how|who|tell me|show me|explain)\b/i.test(t);
+const SCOPE_CHANGE_RE = /\b(add|remove|drop|cut|change|switch|priority|scope|deadline|budget|feature|mvp|must|defer|instead|new task|lock|decide|decision|approve)\b/i;
+const DIRECTIVE_RE = /\b(implement|build|fix|create|refactor|run tests|ship|update|write|delete|deploy)\b/i;
+
+function isScopeDelta(text = '') {
+  return SCOPE_CHANGE_RE.test(text);
 }
 
-export function isActionableDirective(text, forceDirective = false) {
-  if (forceDirective) return true;
-  const t = String(text || '').trim();
-  if (!t) return false;
-  if (isStatusQuestion(t) && !/\b(please|can you|could you)\s+(add|fix|change|refactor|build|create|implement|run|test)\b/i.test(t)) {
-    return false;
-  }
-  return ACTION_VERBS.test(t);
+function isActionableDirective(text = '', forceDirective = false) {
+  return Boolean(forceDirective || DIRECTIVE_RE.test(text));
 }
 
-function formatStories(stories = []) {
-  if (!stories.length) return 'no specific story cards assigned yet';
-  return stories
-    .slice(0, 3)
-    .map((s) => `${s.id} "${s.title}" [${s.status.replace('_', ' ')}]`)
-    .join('; ');
+function buildBriefSummary(brief = {}) {
+  const stack = Array.isArray(brief.techStack) ? brief.techStack.slice(0, 4).join(', ') : '';
+  const nonGoals = Array.isArray(brief.nonGoals) ? brief.nonGoals.slice(0, 2).join('; ') : '';
+  return `${brief.projectName || 'this project'} (${brief.projectType || 'web_saas'}${stack ? `, stack: ${stack}` : ''}${nonGoals ? `, non-goals: ${nonGoals}` : ''})`;
 }
 
-export function buildInstantReply(agent, storeState, userMessage, directiveQueued) {
-  const lower = userMessage.toLowerCase();
-  const assignedStories = (storeState.plan?.stories || []).filter((s) => s.owner === agent.id);
-  const recent = (agent.recentEvents || []).slice(0, 3);
-  const screenPreview = (agent.screenLines || []).slice(0, 4).join(' | ');
-  const recentMentions = (storeState.boardMessages || [])
-    .filter((m) => m.from === agent.id || m.to === agent.id)
-    .slice(0, 2);
+function craftAgentReply(agent, state, userMessage, { isGroup = false } = {}) {
+  const brief = state.projectBrief || {};
+  const personality = getPersonalitySpec(agent.personality);
+  const briefRef = buildBriefSummary(brief);
+  const taskList = (state.tasks || []).filter((t) => t.owner === agent.id && t.status !== 'done');
+  const activeTask = taskList[0] ? `Active task ${taskList[0].id}: "${taskList[0].title}".` : `Zone: ${agent.zone}.`;
+  const trimmed = String(userMessage || '').trim();
 
-  if (directiveQueued) {
-    return `Got it! I'm on it as **${agent.name} (${agent.title})**. I've queued "${userMessage.trim()}" directly into my Antigravity swarm inbox (ID \`${directiveQueued.id}\`). In the meantime, my current focus is **${agent.currentActivity}** on \`${agent.activeFile}\`. I'll post a verified update right back here as soon as my real swarm turn picks it up!`;
+  if (agent.id === 'critic') {
+    return `${personality.opener} Looking at "${trimmed.slice(0, 70)}" for ${briefRef}: (1) verify it doesn't leak past our non-goals, (2) keep the implementation minimal so Wave-3 QA can prove it fast, (3) watch empty/error states before coding.`;
   }
-
-  if (/\b(block|stuck|error|issue|problem|fail)\b/i.test(lower)) {
-    if (agent.status === 'error') {
-      return `Yep, I hit a snag while working on \`${agent.activeFile}\`: **${agent.currentActivity}**. Check my Live Screen tab for the exact error lines — send me a directive if you'd like me to take a different approach!`;
-    }
-    if (agent.status === 'waiting') {
-      return `No blockers at all! I'm relaxing in the Espresso Lounge right now (zero token cost) while waiting for the next \`@${agent.id}\` handoff. My last completed item was: **${agent.currentActivity}**.`;
-    }
-    return `No blockers on my end! Everything in \`${agent.activeFile}\` is flowing smoothly. I've completed ${agent.stepsCount} step(s) so far (${formatStories(assignedStories)}).`;
+  if (agent.id === 'po') {
+    return `${personality.opener} Anchoring "${trimmed.slice(0, 70)}" to ${briefRef}. I'll keep acceptance criteria binary so Sam (@qa_lead) can verify pass/fail without ambiguity. ${activeTask}`;
   }
-
-  if (/\b(usage|token|cost|spend|price|budget|billing)\b/i.test(lower)) {
-    const u = agent.usage || {};
-    return `Here's my live usage ledger on **${agent.llmModel}**: **${(u.totalTokens || 0).toLocaleString()}** total tokens (${(u.inputTokens || 0).toLocaleString()} in / ${(u.outputTokens || 0).toLocaleString()} out / ${(u.cacheReadTokens || 0).toLocaleString()} cached), **${u.toolCalls || 0}** tool calls, **$${(u.estimatedCostUsd || 0).toFixed(4)}** estimated cost, and **${u.idleZeroTokenSeconds || 0}s** spent idling at zero tokens!`;
+  if (agent.id === 'architect') {
+    return `${personality.opener} For ${briefRef}, I'd keep the contract under 40 lines with strictly disjoint fileGlobs so builders never collide. ${activeTask}`;
   }
-
-  if (/\b(diff|code|screen|terminal|file|show)\b/i.test(lower)) {
-    return `My ${agent.screenType.toUpperCase()} monitor is currently showing \`${agent.screenTitle}\`. Top lines: \`${screenPreview || 'Ready for input'}\`. You can flip to the **Live Screen** tab right here to inspect the full view!`;
+  if (agent.id === 'qa_lead') {
+    const cmd = brief.detectedCommands?.test || 'automated test suite';
+    return `${personality.opener} Ready to verify "${trimmed.slice(0, 60)}" on ${briefRef} using real checks (${cmd}) against Maya's binary checklist — no confidence-only sign-offs.`;
   }
-
-  if (/\b(story|stories|criteria|acceptance|plan|backlog|kanban)\b/i.test(lower)) {
-    const criteria = assignedStories[0]?.acceptance?.join('; ');
-    return `For the current phase (**${storeState.project?.phase || 'Active Sprint'}**), I own: ${formatStories(assignedStories)}.${criteria ? ` Key acceptance checks: ${criteria}.` : ''}`;
+  if (isGroup) {
+    return `${personality.opener} From my ${agent.title} seat on ${brief.projectName || 'this project'} (${brief.budgetTier || 'balanced_mid'}): I can handle the ${agent.brief.toLowerCase()} angle cleanly without stepping outside my file slice.`;
   }
-
-  if (/\b(team|handoff|board|mention|talking)\b/i.test(lower)) {
-    if (!recentMentions.length) {
-      return `I haven't swapped any \`@mentions\` on the board in the last few minutes, so I'm heads-down on **${agent.currentActivity}**.`;
-    }
-    const summary = recentMentions.map((m) => `\`@${m.from}\`: "${m.text}"`).join(' • ');
-    return `Here's my latest swarm board traffic: ${summary}.`;
-  }
-
-  const lastLog = recent[0]?.text ? ` Most recently: ${recent[0].text}.` : '';
-  const coName = storeState.companies?.[agent.companyId]?.name || 'Main Product HQ';
-  const zoneLabel =
-    agent.targetZone === 'war_room'
-      ? `in the ${coName} War Room`
-      : agent.targetZone === 'lounge'
-        ? `in the ${coName} Lounge (idle / zero token cost)`
-        : `at my desk inside **${coName}**`;
-
-  return `Hey! I'm **${agent.name}** (${agent.title}), currently ${zoneLabel}. Right now I'm **${agent.currentActivity}** inside \`${agent.activeFile}\` (${agent.stepsCount} steps logged, running on ${agent.llmModel}).${lastLog} Ask about my diff, criteria, or token usage — or toggle **"Send as Live Swarm Task"** to assign me new work directly!`;
+  return `${personality.opener} On ${briefRef} — "${trimmed.slice(0, 80)}" fits my ${agent.title} focus (${agent.brief}). ${activeTask} Keep me parked at 0 tokens when you don't need active edits.`;
 }
 
-export async function optionalGeminiEnhance(agent, storeState, userMessage, fallbackReply) {
+async function optionalGeminiEnhance(agent, brief, userMessage, fallbackReply) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || process.env.COMPANY_DISABLE_GEMINI_CHAT === '1') {
-    return fallbackReply;
-  }
+  if (!apiKey) return fallbackReply;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1600);
+  const timer = setTimeout(() => controller.abort(), 3200);
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const model = process.env.COMPANY_GEMINI_MODEL || 'gemini-2.5-flash';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const prompt = [
-      `You are ${agent.name}, ${agent.title} (${agent.voiceTone}) inside a live 3D pixel-art software company office.`,
-      `Current status: ${agent.status} | Activity: ${agent.currentActivity} | File: ${agent.activeFile}.`,
-      `Screen lines:\n${(agent.screenLines || []).slice(0, 8).join('\n')}`,
-      `User asks you 1-on-1: "${userMessage}"`,
-      `Reply warmly in first person in 2-3 concise sentences grounded ONLY in the telemetry above. Do not invent unseen code.`,
+      `You are ${agent.name} (${agent.title}), personality: ${agent.personality}.`,
+      `Shared Project Brief: ${JSON.stringify({
+        projectName: brief.projectName,
+        projectType: brief.projectType,
+        vision: brief.vision,
+        goal: brief.goal,
+        techStack: brief.techStack,
+        nonGoals: brief.nonGoals,
+        budgetTier: brief.budgetTier,
+      })}`,
+      `User says: "${userMessage}"`,
+      `Respond concisely in first person (2 sentences max), grounded strictly in the brief above.`,
     ].join('\n');
     const res = await fetch(url, {
       method: 'POST',
@@ -112,8 +78,8 @@ export async function optionalGeminiEnhance(agent, storeState, userMessage, fall
     });
     if (!res.ok) return fallbackReply;
     const json = await res.json();
-    const candidate = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    return candidate ? candidate.trim() : fallbackReply;
+    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+    return text ? text.trim() : fallbackReply;
   } catch {
     return fallbackReply;
   } finally {
@@ -123,40 +89,102 @@ export async function optionalGeminiEnhance(agent, storeState, userMessage, fall
 
 export async function handleAgentChat(store, agentId, { message, forceDirective = false } = {}) {
   const start = Date.now();
-  const agent = store.ensureAgent(agentId);
-  const text = String(message || '').trim();
-  if (!text) {
-    throw new Error('Message cannot be empty');
+  const id = normalizeRoleId(agentId);
+  const agent = store.state.agents[id];
+  if (!agent) {
+    throw new Error(`Agent not seated in office: ${agentId}`);
   }
+  const text = String(message || '').trim();
+  if (!text) throw new Error('Message cannot be empty');
 
-  const actionable = isActionableDirective(text, Boolean(forceDirective));
-  const directive = actionable ? store.queueDirective(agent.id, text) : null;
-
-  const userMsg = store.appendChatMessage(agent.id, {
+  const directive = isActionableDirective(text, forceDirective) ? store.queueDirective(id, text) : null;
+  const userMessage = store.appendChat(id, {
     sender: 'user',
     text,
     deliveryStatus: directive ? 'queued' : 'instant',
-    directiveId: directive ? directive.id : null,
+    directiveId: directive?.id || null,
   });
 
-  const baseReply = buildInstantReply(agent, store.state, text, directive);
-  const replyText = actionable ? baseReply : await optionalGeminiEnhance(agent, store.state, text, baseReply);
+  const baseReply = craftAgentReply(agent, store.state, text);
+  const replyText = directive ? baseReply : await optionalGeminiEnhance(agent, store.state.projectBrief, text, baseReply);
 
-  const agentMsg = store.appendChatMessage(agent.id, {
+  let poSync = null;
+  let finalReply = replyText;
+  if (isScopeDelta(text)) {
+    poSync = `📝 [PO Maya Sync] Logged scope/decision delta from @${id}: "${text.slice(0, 90)}"`;
+    finalReply = `${replyText}\n\n${poSync}`;
+    store.logDecision('po_sync', `From 1-on-1 @${id}: ${text.slice(0, 120)}`);
+  }
+
+  const agentMessage = store.appendChat(id, {
     sender: 'agent',
-    text: replyText,
+    text: finalReply,
     deliveryStatus: directive ? 'queued' : 'instant',
-    directiveId: directive ? directive.id : null,
+    directiveId: directive?.id || null,
+    poSync,
   });
 
-  // Trigger brief WaveTalk greeting reaction in 3D office
-  store.emitEvent('agent:wave', { agentId: agent.id });
+  store.emitEvent('agent:wave', { agentId: id });
 
   return {
-    agentId: agent.id,
-    userMessage: userMsg,
-    agentMessage: agentMsg,
+    ok: true,
+    agentId: id,
+    userMessage,
+    agentMessage,
+    poSync,
     directive,
     latencyMs: Date.now() - start,
+  };
+}
+
+export async function handleDepartmentChat(store, deptId, { message } = {}) {
+  const dept = getDepartmentSpec(deptId);
+  if (!dept) {
+    throw new Error(`Unknown department: ${deptId}`);
+  }
+  const text = String(message || '').trim();
+  if (!text) throw new Error('Department chat message cannot be empty');
+
+  const userMessage = store.appendDepartmentChat(dept.id, {
+    sender: 'user',
+    agentName: 'CEO',
+    text,
+  });
+
+  const members = Object.values(store.state.agents).filter((a) => a.department === dept.id);
+  const replies = [];
+
+  for (const member of members) {
+    const body = craftAgentReply(member, store.state, text, { isGroup: true });
+    const entry = store.appendDepartmentChat(dept.id, {
+      sender: 'agent',
+      agentId: member.id,
+      agentName: `${member.name} (${member.title})`,
+      personality: member.personality,
+      text: body,
+    });
+    replies.push(entry);
+    store.emitEvent('agent:wave', { agentId: member.id });
+  }
+
+  let poSync = null;
+  if (members.length && isScopeDelta(text)) {
+    poSync = `📝 [PO Maya Sync] Captured department decision in ${dept.name}: "${text.slice(0, 90)}"`;
+    store.appendDepartmentChat(dept.id, {
+      sender: 'system',
+      agentId: 'po',
+      agentName: 'PO Maya Sync',
+      text: poSync,
+    });
+    store.logDecision('po_sync', `Dept ${dept.id}: ${text.slice(0, 120)}`);
+  }
+
+  return {
+    ok: true,
+    departmentId: dept.id,
+    departmentName: dept.name,
+    userMessage,
+    replies,
+    poSync,
   };
 }

@@ -1,0 +1,12 @@
+{
+  "name": "company-voxel-office",
+  "version": "3.0.0",
+  "description": "Per-project single-company plugin with a featherlight first-person 3D voxel office, 5 Low-Usage Swarm Laws, and 13-tool MCP server.",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "company-office": {
+      "command": "node",
+      "args": ["./mcp/company-mcp.mjs"]
+    }
+  }
+}

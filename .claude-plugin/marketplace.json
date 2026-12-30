@@ -1,0 +1,15 @@
+{
+  "name": "company-voxel-office",
+  "version": "3.0.0",
+  "owner": {
+    "name": "mhamadalshame21334-oss"
+  },
+  "plugins": [
+    {
+      "name": "company",
+      "source": "./",
+      "version": "3.0.0",
+      "description": "Per-project single-company AI plugin with featherlight first-person 3D voxel office and 13-tool MCP server."
+    }
+  ]
+}

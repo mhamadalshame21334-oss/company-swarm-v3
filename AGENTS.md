@@ -1,14 +1,9 @@
-# AGENTS.md — Universal Multi-Platform Company Orchestrator (v2.0)
+# Company Single-Office Plugin — Universal Agent Rules (v3.0.0)
 
-This repository implements **Company 3D Swarm Campus (`company`)**, compatible with **Antigravity**, **Claude Code / Claude Desktop**, **Cursor**, **Windsurf**, and **OpenAI Codex / ChatGPT**.
-
-## How to Run `/company` on Any AI Platform
-1. Read `skills/company/SKILL.md` and `skills/company/references/roles.md`.
-2. Start with **Phase 0 — Smart Grill-Me Staffing Interview**: ask concise choices for project type (`software`, `game`, `video`, `design`, `full_launch`), deliverables, scope (`mvp`/`production`/`flagship`), budget (`lean`/`balanced`/`full`), and leadership (`shared_hq`/`dept_leads`/`minimal`).
-3. Map staffing across the **4 default departments**:
-   - **Software Development HQ** (Plot 0): shared `pm` (Elena), shared `po` (Maya), `architect` (Marcus), `frontend-dev` (Leo), `backend-dev` (Devon), `qa-verifier` (Nora)
-   - **UI/UX Design Studio** (Plot 1): `designer` (Sora), `kiki`, `chihiro`
-   - **Game Development Studio** (Plot 2): `game-designer` (Haku), `gameplay-dev` (Pazu), `game-artist` (Mei)
-   - **Video Development Studio** (Plot 3): `video-director` (Howl), `vfx-editor` (Sophie), `sound-producer` (Fio)
-4. If the `company-office` MCP server is connected (stdio or Remote Cloud `/mcp` / `/sse`), call `company_recommend_staffing` -> confirm with user -> `company_apply_staffing`, then sync wave updates via `company_update_agent` and `company_sync_plan`.
-5. Keep file ownership strictly disjoint across parallel agents and run tests before marking stories done.
+1. **Per-Project Single Office**: 1 Project = 1 Dedicated Company = 1 First-Person 3D Minecraft-style Voxel Office (`<project>/.company/`). No multi-project switcher or multi-building view.
+2. **Zero Native Heavy Orchestrators**: Follow the 5 Low-Usage Swarm Laws — Scout-Once (`<=45-line` `projectContextPack`), 0-spawn default for interviews/chats/1–2 file edits, Brain-vs-Hands model pyramid, hard sprint caps (`<=15k` / `<=45k` / `<=90k`) + 0-token Lounge parking, and Independent Wave-3 QA Gate (`@qa_lead` Sam).
+3. **Strict 3-Stage `/company` Flow**:
+   - Stage 1: `company_scout_project` -> 3-Round Deep Interview (`Vision/Type` -> `Features/Stack` -> `Non-goals/Budget`).
+   - Stage 2: Select 4–7 seat blueprint (always including `@po` Maya, `@critic` Calcifer, `@qa_lead` Sam) -> `company_setup_project`.
+   - Stage 3: Discuss Idea First + present `Option A: Best Usage` / `Option B: Balanced Mid (Recommended)` / `Option C: Best Time` via `company_present_options` before editing code.
+4. **13 MCP Tools (`company-office` v3.0.0)**: `company_scout_project`, `company_setup_project`, `company_get_state`, `company_update_project_brief`, `company_hire_agent`, `company_fire_agent`, `company_assign_task`, `company_agent_status`, `company_chat_agent`, `company_chat_department`, `company_present_options`, `company_log_usage`, `company_run_qa_gate`.

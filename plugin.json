@@ -1,29 +1,27 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "company",
-  "displayName": "Company 3D Swarm Campus",
-  "version": "2.0.0",
-  "description": "Studio Ghibli 16-bit chibi 3D multi-department campus (Software Dev HQ, UI/UX Studio, Game Dev Studio, Video Dev Studio) with Smart Grill-Me Staffer, Quick-Fire Team Manager, 12-tool stdio + Remote HTTP/SSE MCP, and multi-platform installers.",
+  "displayName": "Company Voxel Single Office",
+  "version": "3.0.0",
+  "description": "Per-project single-company AI plugin (1 Project = 1 Single First-Person 3D Minecraft-style Voxel Office) powered by 5 Low-Usage Swarm Laws, 7 researched blueprints, 3-stage interview workflow, and 13-tool stdio + HTTP/SSE MCP.",
   "logo": "assets/logo.png",
   "category": "Developer Tools",
   "keywords": [
     "company",
-    "swarm",
-    "3d-office",
-    "ghibli",
-    "pixel-art",
+    "voxel-office",
+    "minecraft-style",
+    "first-person-3d",
+    "low-usage",
     "multi-agent",
-    "game-dev",
-    "video-dev",
-    "claude",
-    "mcp"
+    "mcp",
+    "plugin"
   ],
   "author": {
     "name": "mhamadalshame21334-oss",
     "url": "https://github.com/mhamadalshame21334-oss"
   },
-  "homepage": "https://mhamadalshame21334-oss.github.io/company-swarm-plugin/",
-  "repository": "https://github.com/mhamadalshame21334-oss/company-swarm-plugin",
+  "homepage": "https://mhamadalshame21334-oss.github.io/company-swarm-v3/",
+  "repository": "https://github.com/mhamadalshame21334-oss/company-swarm-v3",
   "license": "MIT",
   "skills": [
     "./skills"
@@ -31,10 +29,11 @@
   "rules": [
     "./rules"
   ],
+  "hooks": "./hooks.json",
   "mcpServers": "./mcp_config.json",
   "suggestedPrompts": [
-    "/company Build a full-stack web app with shared PM & PO, UI/UX, and QA",
-    "/company Plan a cozy 3D indie game with launch trailer and web storefront",
-    "/company Grill me to pick the right departments and agents for my project"
+    "/company Start the 3-round interview for this project",
+    "/company Scout this repo and recommend a team blueprint",
+    "/company Present Option A/B/C trade-offs before we build"
   ]
 }
